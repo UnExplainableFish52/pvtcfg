@@ -219,6 +219,9 @@ Apply common command options.
 Manage the shell configuration's permanent Git checkout from any directory.
   shcfg           -> zshcfg
   shcfghelp       -> zshcfg commands
+  shcfg cmd/cmds  -> zshcfg commands (the full command reference)
+  shcfg help      -> CLI menu (also -h / --help)
+  shcfg version   -> version and local edit status (also v / V / --version)
   shcfgcheck/chkv -> zshcfg check
   shcfgpull       -> zshcfg pull
   shcfgpush       -> zshcfg push

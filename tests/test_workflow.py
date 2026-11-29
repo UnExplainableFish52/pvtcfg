@@ -140,7 +140,8 @@ exec /usr/bin/git "$@"
         self.run_cmd('bash', str(self.seed / 'install.sh'), '--yes', '--no-chsh', env=env)
         log = (self.home / 'package-log').read_text()
         for tool, package in (('fzf', 'fzf'), ('rg', 'ripgrep'), ('bat', 'bat'), ('eza', 'eza')):
-            if not shutil.which(tool, path='/usr/bin:/bin'):
+            names = ('bat', 'batcat') if tool == 'bat' else (tool,)
+            if not any(shutil.which(name, path='/usr/bin:/bin') for name in names):
                 self.assertIn(package, log)
         self.assertIn('python3-venv', log)
         self.assertTrue((self.home / '.oh-my-zsh/oh-my-zsh.sh').exists())

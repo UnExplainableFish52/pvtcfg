@@ -16,11 +16,8 @@ curl -fL https://raw.githubusercontent.com/UnExplainableFish52/pvtcfg/main/insta
 bash install.sh
 ```
 
-The installer opens with a large, centered **SHCFG** title and a small Loki:
-gold horns, green cape, and a blue staff, drawn with hand-placed Unicode half-blocks.
-Underneath: *Zsh environment setup.* Then straight into installation.
-Colors support truecolor, 256-color and basic ANSI terminals. Empty pixels use
-the terminal's own background, so the artwork works on dark and light themes.
+The installer opens with a centered **Wake Up Neo!** banner in gold, green, and
+cyan. It supports truecolor, 256-color and basic ANSI terminals.
 Installation uses a compact live checklist: a rotating `| / - \\` marks the active
 step, and `*` marks a completed step. No extra display tools are required.
 
@@ -30,11 +27,10 @@ To preview the welcome and checklist without changing any files:
 bash install.sh --preview
 ```
 
-The title stays centered as the terminal changes width. Below 33 columns it
-becomes a compact text title; below 28 columns the character is omitted. Without
-a UTF-8 locale, the welcome uses ASCII text. `--no-color`, `NO_COLOR`, `TERM=dumb`,
-and redirected output skip the artwork and ANSI colors. `--plain` uses a minimal
-text header. Regular `zshcfg` commands and shell startup stay free of artwork.
+The installer uses the wide ASCII banner at 78 columns and up. Narrow terminals,
+`--no-color`, `NO_COLOR`, `TERM=dumb`, `--plain`, and redirected output use a
+compact text title. The CLI help menu also uses the banner, with space for a
+two-column indent.
 Plain and redirected output use a static checklist without cursor controls.
 Routine package-manager, Git and file-link output goes to a private log under
 `~/.local/state/zshcfg/install-*.log`. A failure marks the active step with `!`,
@@ -162,16 +158,22 @@ when you specifically need their original behavior.
 | Command | Action |
 | --- | --- |
 | `shcfg` | Short form of `zshcfg`; accepts the same subcommands |
-| `shcfghelp`, `shcfg commands`, `zshcfg commands` | Full shell command reference, including aliases, functions and key bindings |
+| `shcfghelp`, `shcfg cmd`, `shcfg cmds`, `shcfg commands` | Full shell command reference, including aliases, functions and key bindings; also accepts the `zshcfg` prefix |
 | `unexp`, `unexp NAME` | Browse learning topics or reveal an active shortcut and its underlying commands |
 | `shcfg unexp NAME` | Read a repository reference lesson through the configuration CLI |
-| `zshcfg v`, `zshcfg V`, `zshcfg version` | Show version and local modification status |
+| `zshcfg v`, `zshcfg V`, `zshcfg version`, `zshcfg --version` | Show version and local modification status |
 | `shcfgcheck`, `chkv`, `zshcfg chkv`, `zshcfg check` | Fetch upstream information and report commit counts and remote version |
 | `shcfgpull`, `zshcfg pull` | Update a clean checkout with a fast-forward; never merge/rebase/discard edits |
 | `shcfgpush`, `zshcfg push`, `zshcfg publish` | Show changed files, ask for a commit message, commit managed changes together, then push |
 | `shcfgpush -m "MESSAGE"` | Publish with a message supplied directly |
 | `zshcfg push force`, `zshcfg publish force` | Explicit force-with-lease push |
-| `zshcfg help` | Display the command list |
+| `shcfg`, `shcfg help`, `shcfg -h`, `shcfg --help` | Display the grouped CLI menu; also accepts the `zshcfg` prefix |
+
+Help opens with the colorful **Wake Up Neo!** ASCII banner in interactive
+terminals at least 80 columns wide, followed by Explore, Sync and Shortcuts.
+Narrow terminals use a compact title. Redirected output, `NO_COLOR` and
+`TERM=dumb` use plain text. Use `shcfg cmd` for the full reference and
+`shcfg unexp NAME` to learn what a shortcut does.
 
 These commands always operate on their own checkout, not the repository you happen
 to be standing in. `check` offers a pull when only the remote is ahead and the

@@ -14,24 +14,56 @@ CONTENT=(.zshrc .nanorc .p10k.zsh zsh bin install.sh .gitignore .gitattributes '
 gitcfg() { git -C "$REPO" "$@"; }
 fail() { printf 'zshcfg: %s\n' "$*" >&2; exit 1; }
 usage() {
+  local reset='' bold='' accent='' muted='' width="${COLUMNS:-}" wake up neo
+  if [[ -t 1 && -t 2 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR+x}" ]]; then
+    reset=$'\033[0m' bold=$'\033[1m' accent=$'\033[36m' muted=$'\033[90m'
+    if [[ -z "$width" ]] && command -v tput >/dev/null 2>&1; then
+      width="$(tput cols 2>/dev/null || printf '80')"
+    fi
+  fi
+  [[ "$width" =~ ^[0-9]{1,3}$ ]] || width=80
+  printf '\n'
+  if [[ -n "$accent" ]] && (( 10#$width >= 80 )); then
+    while IFS='|' read -r wake up neo; do
+      printf '  %s%s%s   %s%s   %s%s%s\n' "$bold" $'\033[33m' "$wake" $'\033[32m' "$up" "$accent" "$neo" "$reset"
+    done <<'TITLE'
+##   ##  #####  ##   ## #######|##   ## ###### |##   ## #######  #####  ##
+##   ## ##   ## ##  ##  ##     |##   ## ##   ##|###  ## ##      ##   ## ##
+## # ## ####### #####   ###### |##   ## ###### |#### ## ######  ##   ## ##
+####### ##   ## ##  ##  ##     |##   ## ##     |## #### ##      ##   ##
+ ## ##  ##   ## ##   ## #######| #####  ##     |##   ## #######  #####  ##
+TITLE
+  else
+    printf '  %s%sWake Up Neo!%s\n' "$accent" "$bold" "$reset"
+  fi
+  printf "  %sLoki's Zsh configuration%s\n\n" "$muted" "$reset"
+  printf '  %sUsage%s  shcfg <command>  |  zshcfg <command>\n' "$bold" "$reset"
+  printf '\n  %s%sEXPLORE%s\n' "$accent" "$bold" "$reset"
   cat <<'HELP'
-Usage:
-  zshcfg v | V | version     Show version and local edit status
-  zshcfg check | chkv        Compare with remote; offer a pull when behind
-  zshcfg pull                Update a clean checkout, fast-forward only
-  zshcfg push | publish      Ask for a message, commit managed changes and push
-  zshcfg push -m MESSAGE     Supply the commit message without a prompt
-  zshcfg push force          Force-with-lease using the last checked remote
-  zshcfg publish force       Same as push force
-  zshcfg help                Show this help
-  zshcfg commands            List shell shortcuts, functions and key bindings
-  zshcfg unexp [NAME]        Explain a shortcut, or list learning topics
+  shcfg cmd | cmds | commands
+                            Full shell command reference (zshcfg commands)
+  shcfg unexp [NAME]         Explain a shortcut, or list learning topics
+  shcfg help | -h | --help   Show this menu
+  shcfg version | v | V      Version and local edit status (also --version)
+HELP
+  printf '\n  %s%sSYNC%s\n' "$accent" "$bold" "$reset"
+  cat <<'HELP'
+  shcfg check | chkv         Compare with remote; offer a pull when behind
+  shcfg pull                 Update a clean checkout, fast-forward only
+  shcfg push | publish       Ask for a message, commit managed changes and push
+  shcfg push -m MESSAGE      Supply the commit message without a prompt
+  shcfg push force           Force-with-lease using the last checked remote
+HELP
+  printf '\n  %s%sSHORTCUTS%s\n' "$accent" "$bold" "$reset"
+  cat <<'HELP'
+  shcfghelp                  Full command reference
+  shcfgcheck / chkv           Check upstream
+  shcfgpull / shcfgpush       Pull / publish configuration
+  exec zsh                   Reload after editing or pulling
 
-chkv is also a shell alias for zshcfg check.
-shcfgpush is a shell shortcut for zshcfg push (accepts -m MESSAGE).
-shcfgpull and shcfgcheck run zshcfg pull and zshcfg check.
-shcfg is short for zshcfg; shcfghelp opens the full shell command reference.
-The word force applies only to push/publish. Git's original errors are retained.
+  Both prefixes accept every subcommand above.
+  force applies only to push/publish; pull requires a clean checkout.
+
 HELP
 }
 
@@ -208,7 +240,7 @@ GIT_ROOT="$(gitcfg rev-parse --show-toplevel)"
 [[ "$(cd -- "$GIT_ROOT" && pwd -P)" == "$REPO" ]] || fail 'This script must live in its Zsh configuration Git checkout.'
 action="${1:-help}"
 case "$action" in
-  v|V|version)
+  v|V|version|--version)
     (( $# == 1 )) || fail 'Usage: zshcfg version'
     show_version ;;
   chkv|check)
@@ -233,11 +265,11 @@ case "$action" in
       [[ "$message" =~ [^[:space:]] ]] || fail 'Commit message must not be empty.'
     fi
     publish_config "$mode" "$message" ;;
-  help)
+  help|-h|--help)
     (( $# <= 1 )) || fail 'Usage: zshcfg help'
     usage ;;
-  commands)
-    (( $# == 1 )) || fail 'Usage: zshcfg commands'
+  cmd|cmds|commands)
+    (( $# == 1 )) || fail 'Usage: zshcfg cmd | cmds | commands'
     command cat -- "$REPO/bin/commands.txt" ;;
   unexp)
     shift

@@ -90,12 +90,12 @@ exec "$REAL_LN" "$@"
                               cwd=ROOT, env=self.env, text=True, encoding='utf-8',
                               capture_output=True, timeout=20)
 
-    def render(self, width=80, mode='truecolor', utf8=True):
+    def render(self, width=80, mode='truecolor'):
         # Exercise the actual reusable UI functions, before the install entrypoint.
         # Explicit palettes allow deterministic coverage without faking a TTY.
         ui = self.source.split('# sudo may change', 1)[0]
         script = self.fixture / 'render.sh'
-        script.write_text(ui + f'\nUI_WIDTH={width}; UI_UTF8={str(utf8).lower()}; '
+        script.write_text(ui + f'\nUI_WIDTH={width}; '
                           f'set_palette {mode}; banner\n', encoding='utf-8', newline='\n')
         return self.command(script.relative_to(ROOT).as_posix())
 
@@ -104,7 +104,7 @@ exec "$REAL_LN" "$@"
 
     def test_redirected_preview_is_plain_and_does_not_install(self):
         output = self.command('install.sh', '--preview')
-        self.assertTrue(output.startswith('SHCFG\n  Preview only; no files changed.\n'))
+        self.assertTrue(output.startswith('Wake Up Neo!\n  Preview only; no files changed.\n'))
         self.assertEqual(output.count('  *  '), 4)
         self.assertNotIn('\x1b', output)
         self.assertFalse(self.home.exists())
@@ -133,45 +133,34 @@ exec "$REAL_LN" "$@"
             self.assertIn(option, output)
         self.assertFalse(self.home.exists())
 
-    def test_pixels_are_a_small_valid_rectangle(self):
-        data = re.search(r'LOKI_PIXELS=\(\n(.*?)\n\)', self.source, re.S)[1]
-        rows = re.findall(r"'([^']*)'", data)
-        self.assertEqual(len(rows), 24)
-        self.assertTrue(all(len(row) == 28 for row in rows))
-        self.assertEqual(set(''.join(rows)), set('.gyhsdvGcb'))
-
-    def test_supported_palettes_and_background_reset(self):
-        for mode, expected in [('truecolor', '\x1b[38;2;'),
-                               ('256', '\x1b[38;5;'), ('basic', '\x1b[33m')]:
+    def test_banner_uses_three_colors_and_ascii_glyphs(self):
+        for mode, colors in [
+            ('truecolor', ('38;2;247;211;111', '38;2;111;220;124', '38;2;48;187;219')),
+            ('256', ('38;5;222', '38;5;120', '38;5;80')),
+            ('basic', ('33', '32', '36')),
+        ]:
             with self.subTest(mode=mode):
                 output = self.render(mode=mode)
-                self.assertIn(expected, output)
-                self.assertIn('\x1b[49m', output)
-                self.assertIn('▀', output)
+                for color in colors:
+                    self.assertIn(f'\x1b[{color}m', output)
+                self.assertTrue(output.isascii())
                 self.assertTrue(output.endswith('\x1b[0m\n\n'))
 
     def test_title_is_centered_and_welcome_fits_terminal(self):
-        for width in (20, 27, 28, 32, 33, 40, 80, 120):
+        for width in (20, 32, 40, 77, 78, 80, 120):
             with self.subTest(width=width):
                 lines = ANSI.sub('', self.render(width=width)).splitlines()
                 self.assertTrue(all(len(line) <= width for line in lines))
-                if width >= 33:
+                if width >= 78:
                     title = lines[1:6]
-                    self.assertEqual(len(title), 5)
+                    self.assertTrue(all('#' in line for line in title))
                     left = min(len(line) - len(line.lstrip()) for line in title)
                     right = max(len(line.rstrip()) for line in title)
-                    self.assertEqual(left, (width - 33) // 2)
-                    self.assertEqual(right - left, 33)
-                    self.assertLessEqual(abs(left - (width - right)), 1)
+                    self.assertEqual(left, (width - 78) // 2)
+                    self.assertEqual(right - left, 78)
                 else:
-                    title = next(line for line in lines if 'SHCFG' in line)
-                    self.assertEqual(len(title) - len(title.lstrip()), (width - 5) // 2)
-                self.assertEqual(any('▀' in line or '▄' in line for line in lines), width >= 28)
-
-    def test_non_utf8_renderer_uses_ascii(self):
-        output = ANSI.sub('', self.render(utf8=False))
-        self.assertTrue(output.isascii())
-        self.assertIn('SHCFG', output)
+                    self.assertEqual(lines[1].strip(), 'Wake Up Neo!')
+                    self.assertEqual(len(lines[1]) - len(lines[1].lstrip()), (width - 12) // 2)
 
     def test_no_promotional_copy_or_dashboard(self):
         output = ANSI.sub('', self.render())

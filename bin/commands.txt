@@ -3,8 +3,9 @@ SHCFG command reference
 CONFIGURATION
   shcfg / zshcfg             Configuration CLI; both accept the commands below
   shcfghelp                  This reference (zshcfg commands)
-  zshcfg help                Configuration CLI usage
-  zshcfg v / V / version     Version and local edit status
+  shcfg cmd / cmds / commands  This reference; zshcfg accepts the same names
+  zshcfg help / -h / --help  Configuration CLI usage
+  zshcfg v / V / version     Version and local edit status (also --version)
   shcfgcheck / chkv          Fetch and compare with upstream; offer a clean pull
   shcfgpull                  Pull configuration updates (fast-forward only)
   shcfgpush                  Commit managed changes and push; asks for a message

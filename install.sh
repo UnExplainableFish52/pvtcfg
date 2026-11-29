@@ -5,67 +5,23 @@ set -euo pipefail
 
 # Small, self-contained UI: standalone downloads need no extra files or tools.
 RESET='' BOLD='' GRAY='' GOLD='' GREEN='' CYAN=''
-COLOR_MODE=none UI_WIDTH=80 UI_UTF8=false
+COLOR_MODE=none UI_WIDTH=80
 PLAIN=false PREVIEW=false NO_ANSI=false CURRENT_STAGE='preflight'
 SPINNER_PID='' CURRENT_STEP=0 LOG_FILE=''
-PIXEL_FG=() PIXEL_BG=()
-PALETTE_SYMBOLS='.gyhsdvGcb'
-# Hand-placed pixels: gold horns, slate hair, cream face, green cape, blue magic.
-# Two pixel rows share one terminal row. Dots leave the terminal background alone.
-LOKI_PIXELS=(
-  'b..........y..........y.....'
-  '.b........yy.........yy.....'
-  '.bc......yy.........yy......'
-  '..cc.....yg.........yg......'
-  '..c......yg.........yg......'
-  '..cc......yg..hhhh..yg......'
-  '.cccc......yggyyyyggg.......'
-  '...cc.....hhgyyyygyhh.......'
-  '....cg...hhsssssssssshh.....'
-  '....g....hhssddsssdsshh.....'
-  '....g....hhsssssssssshh.....'
-  '....g.....hssssdsdsssh......'
-  '....g......hssssdsssh.......'
-  '....g.......hhhhhhhv........'
-  '....g.....hvvsyyvvvGvv......'
-  '.....g...hvvvGvvGGvGvvvvv...'
-  '......g.hvvvhGvGhhvGvvvvvvv.'
-  '.......hvGvhGvGhhhvGvvvvvv..'
-  '........hGvhGvGhhhvGvvv.....'
-  '........hGvhGvGhhhhGv.......'
-  '.......hhGvhGvGhhhhh........'
-  '.......hGGvhGvGhhh..........'
-  '.........dhh..hhd...........'
-  '.........ddd..ddd...........'
-)
-
 set_palette() {
-  local index code
-  local -a rgb=('' '211;157;47' '247;211;111' '70;80;96' '239;230;188'
-    '35;44;56' '79;153;66' '44;107;58' '48;187;219' '38;130;184')
-  local -a indexed=(0 178 222 240 230 237 71 29 80 32)
-  local -a basic=(0 33 93 90 97 30 32 32 96 36)
   COLOR_MODE="$1"
-  RESET=$'\033[0m' BOLD=$'\033[1m'
-  GRAY=$'\033[90m' GOLD=$'\033[33m' GREEN=$'\033[32m' CYAN=$'\033[36m'
-  for (( index=1; index<${#rgb[@]}; index++ )); do
-    case "$COLOR_MODE" in
-      truecolor)
-        printf -v code '\033[38;2;%sm' "${rgb[index]}"; PIXEL_FG[index]="$code"
-        printf -v code '\033[48;2;%sm' "${rgb[index]}"; PIXEL_BG[index]="$code" ;;
-      256)
-        printf -v code '\033[38;5;%sm' "${indexed[index]}"; PIXEL_FG[index]="$code"
-        printf -v code '\033[48;5;%sm' "${indexed[index]}"; PIXEL_BG[index]="$code" ;;
-      *)
-        printf -v code '\033[%sm' "${basic[index]}"; PIXEL_FG[index]="$code"
-        printf -v code '\033[%sm' "$(( ${basic[index]} + 10 ))"; PIXEL_BG[index]="$code" ;;
-    esac
-  done
-  GOLD="${PIXEL_FG[1]}" GREEN="${PIXEL_FG[6]}" CYAN="${PIXEL_FG[8]}"
+  RESET=$'\033[0m' BOLD=$'\033[1m' GRAY=$'\033[90m'
+  case "$COLOR_MODE" in
+    truecolor)
+      GOLD=$'\033[38;2;247;211;111m' GREEN=$'\033[38;2;111;220;124m' CYAN=$'\033[38;2;48;187;219m' ;;
+    256)
+      GOLD=$'\033[38;5;222m' GREEN=$'\033[38;5;120m' CYAN=$'\033[38;5;80m' ;;
+    *)
+      GOLD=$'\033[33m' GREEN=$'\033[32m' CYAN=$'\033[36m' ;;
+  esac
 }
 
 init_style() {
-  local locale="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
   UI_WIDTH="${COLUMNS:-80}"
   if [[ -z "${COLUMNS:-}" && -t 1 ]] && command -v tput >/dev/null 2>&1; then
     UI_WIDTH="$(tput cols 2>/dev/null || printf '80')"
@@ -73,7 +29,6 @@ init_style() {
   [[ "$UI_WIDTH" =~ ^[0-9]{1,3}$ ]] || UI_WIDTH=80
   UI_WIDTH=$((10#$UI_WIDTH))
   (( UI_WIDTH > 0 )) || UI_WIDTH=1
-  case "$locale" in *UTF-8*|*utf-8*|*UTF8*|*utf8*) UI_UTF8=true ;; esac
   if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR+x}" && "$NO_ANSI" == false && "$PLAIN" == false ]]; then
     case "${COLORTERM:-}:${TERM:-}" in
       *truecolor*|*24bit*|*direct*) set_palette truecolor ;;
@@ -98,53 +53,25 @@ center_line() {
   printf '%*s%s%s%s\n' "$padding" '' "$style" "$text" "$RESET"
 }
 
-loki_art() {
-  local row col top bottom prefix fg bg glyph last_fg last_bg padding
-  padding=$(( (UI_WIDTH - 28) / 2 ))
-  for (( row=0; row<${#LOKI_PIXELS[@]}; row+=2 )); do
-    printf '%*s' "$padding" ''
-    last_fg='' last_bg=''
-    for (( col=0; col<28; col++ )); do
-      top="${LOKI_PIXELS[row]:col:1}" bottom="${LOKI_PIXELS[row+1]:col:1}"
-      fg='' bg=$'\033[49m' glyph=' '
-      if [[ "$top" != . ]]; then
-        prefix="${PALETTE_SYMBOLS%%"$top"*}"; fg="${PIXEL_FG[${#prefix}]}"; glyph='▀'
-        if [[ "$bottom" != . ]]; then
-          prefix="${PALETTE_SYMBOLS%%"$bottom"*}"; bg="${PIXEL_BG[${#prefix}]}"
-        fi
-      elif [[ "$bottom" != . ]]; then
-        prefix="${PALETTE_SYMBOLS%%"$bottom"*}"; fg="${PIXEL_FG[${#prefix}]}"; glyph='▄'
-      fi
-      if [[ "$fg" != "$last_fg" ]]; then printf '%s' "$fg"; last_fg="$fg"; fi
-      if [[ "$bg" != "$last_bg" ]]; then printf '%s' "$bg"; last_bg="$bg"; fi
-      printf '%s' "$glyph"
-    done
-    printf '%s\n' "$RESET"
-  done
-}
-
 banner() {
-  local line
-  # Redirection, dumb terminals, plain mode and NO_COLOR get a small text header.
+  local wake up neo
   if [[ "$PLAIN" == true || "$COLOR_MODE" == none ]]; then
-    if [[ -t 1 && "$PLAIN" == false ]]; then center_line 'SHCFG'; else printf 'SHCFG\n'; fi
+    if [[ -t 1 && "$PLAIN" == false ]]; then center_line 'Wake Up Neo!'; else printf 'Wake Up Neo!\n'; fi
     return
   fi
   printf '\n'
-  if [[ "$UI_UTF8" == true ]] && (( UI_WIDTH >= 33 )); then
-    while IFS= read -r line; do center_line "$line" "$GOLD$BOLD" 33; done <<'TITLE'
-█████  █   █  █████  █████  █████
-█      █   █  █      █      █
-█████  █████  █      ████   █  ██
-    █  █   █  █      █      █   █
-█████  █   █  █████  █      █████
+  if (( UI_WIDTH >= 78 )); then
+    while IFS='|' read -r wake up neo; do
+      center_line "$GOLD$BOLD$wake   $GREEN$up   $CYAN$neo" '' 78
+    done <<'TITLE'
+##   ##  #####  ##   ## #######|##   ## ###### |##   ## #######  #####  ##
+##   ## ##   ## ##  ##  ##     |##   ## ##   ##|###  ## ##      ##   ## ##
+## # ## ####### #####   ###### |##   ## ###### |#### ## ######  ##   ## ##
+####### ##   ## ##  ##  ##     |##   ## ##     |## #### ##      ##   ##
+ ## ##  ##   ## ##   ## #######| #####  ##     |##   ## #######  #####  ##
 TITLE
   else
-    center_line 'SHCFG' "$GOLD$BOLD"
-  fi
-  if [[ "$UI_UTF8" == true ]] && (( UI_WIDTH >= 28 )); then
-    printf '\n'
-    loki_art
+    center_line 'Wake Up Neo!' "$GOLD$BOLD"
   fi
   printf '\n'
   if (( UI_WIDTH >= 32 )); then center_line 'Zsh environment setup' "$GRAY"; fi

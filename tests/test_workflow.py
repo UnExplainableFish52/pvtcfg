@@ -51,6 +51,8 @@ class Workflow(unittest.TestCase):
             destination = self.seed / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
+        # Start the workflow fixture from a known stable release.
+        (self.seed / 'VERSION').write_text('1.26.10.15.0\n')
         self.git(self.seed, 'init', '-b', 'main')
         self.git(self.seed, 'add', '.')
         self.git(self.seed, 'commit', '-m', 'Fixture configuration')

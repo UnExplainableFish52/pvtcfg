@@ -1,4 +1,9 @@
 # Keep configuration and scripts usable on Linux, including Windows checkouts.
 * text=auto eol=lf
+.zshrc text eol=lf
+*.zsh text eol=lf
+*.sh text eol=lf
+bin/zshcfg text eol=lf
+bin/unexp text eol=lf
 *.jpg binary
 *.png binary

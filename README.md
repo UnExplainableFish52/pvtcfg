@@ -16,45 +16,40 @@ curl -fL https://raw.githubusercontent.com/UnExplainableFish52/pvtcfg/main/insta
 bash install.sh
 ```
 
-The installer tracks packages, each shell component, the configuration checkout,
-dotfiles, and the login shell. Interactive terminals show elapsed time and progress
-through those stages. Commands that may prompt run in the foreground with their
-output visible. Redirected output uses plain status lines.
+Run the installer as your normal Linux user. It authenticates with sudo before
+opening the dashboard. Package installation and the login-shell change use
+that authorization. Git, backups, validation and deployment run as the target
+user. Starting with `sudo bash install.sh` selects the original sudo caller.
+In a root container, a direct root invocation targets the container's root account.
 
-To preview the interface without changing any files:
+The default run checks ten tool capabilities, four shell components, the
+configuration checkout, dotfiles and the account's login shell. It installs
+missing tools, backs up replaced files, verifies deployed links and sets Zsh
+as the login shell. Run `exec zsh` in your current terminal to load the result.
 
-```sh
-bash install.sh --preview
-```
+| Option | Behavior |
+| --- | --- |
+| `--preview` | Show a sample dashboard without installation or authentication |
+| `--safe` | Review each proposed package group, component installation, checkout, deployment and shell change. Type `y` to approve. Enter, EOF or `n` declines. |
+| `--no-chsh` | Keep the account's current login shell |
+| `--skip-deps` | Deploy using previously installed tools, themes and plugins |
+| `--verbose` | Stream command diagnostics and keep the private log |
+| `--yes` | Accepted for compatibility with existing automatic installations |
 
-Press Enter at `[Y/n]` to install and replace existing configuration files after
-backing them up. Type `n` to cancel. Changing the default login shell is a separate
-prompt that requires a yes.
+The progress percentage counts resolved stages, including unchanged and skipped
+work. Interactive terminals show elapsed seconds per stage. Redirected output,
+`TERM=dumb`, `NO_COLOR`, and `--plain` use status lines. Detailed command output
+is saved under `~/.local/state/zshcfg/install-*.log`. Failures show the stage,
+exit code, recent diagnostics and log location. A declined deployment also skips
+the login-shell change.
 
-Routine package-manager, Git and file-link output goes to a private log under
-`~/.local/state/zshcfg/install-*.log`. On failure, the installer names the stage,
-shows the exit status and the last 20 log lines, and prints the full log path.
-Authentication prompts use the terminal. Use `--verbose` to stream command
-diagnostics while keeping the log.
-
-Both `bash pvtcfg/install.sh` and `sudo bash pvtcfg/install.sh` are supported.
-Without sudo, it requests elevation only for missing system packages. With sudo,
-it resolves the original caller through the account database, keeps package
-installation privileged, and runs Git, backups, and file creation as that user.
-This targets the caller's home rather than `/root` and keeps installed files
-user-owned. A direct root session without sudo caller metadata targets root's HOME.
-You can check the selected user and home with `bash install.sh --help` (or sudo).
-It prepares Zsh, Git, curl, **Nano, fzf, ripgrep, bat, eza, Python and venv support**,
-Oh My Zsh, Powerlevel10k, autosuggestions and syntax highlighting.
-The terminal itself still needs a compatible icon font for the existing prompt.
-No GUI is required.
-
-Debian/Kali/Ubuntu package names are the primary target. Package mappings also
-exist for dnf, pacman, zypper and apk, but those distributions have not been
-integration-tested. Packages must be available from the machine's configured
-repositories: the installer does not add third-party repositories or silently
-skip missing tools. A dependency installation failure stops before replacing
-configuration files. Use your package manager's error to resolve availability.
+Debian, Ubuntu and Kali use their configured APT repositories. Zsh, Git, curl,
+Nano and Python with venv support are required. The installer checks APT
+candidates for fzf, ripgrep, bat and eza. If an enhancement is unavailable,
+the summary identifies it and shell setup continues. For example, Debian's
+`batcat` satisfies the bat check, and the ordinary `ls` aliases work on
+Bookworm without eza. Existing installations are retained. Other package
+managers retain their distribution mappings.
 
 ## Installed layout and backups
 
@@ -312,7 +307,7 @@ clean/dirty/diverged pulls, aliases, and a real Nano PTY session. Additional che
 cover caller validation, sudo target selection, and real non-root file ownership
 and Git access; these privilege checks require root and sudo. Package-manager
 and dependency-clone calls are mocked; they do not download/install host packages.
-They do not test distro package availability, real GitHub authentication, a real
+These fixture tests do not test distro package availability, real GitHub authentication, a real
 login-shell change, or the installed Powerlevel10k appearance.
 The portable publish tests use real local Git remotes to check prompted messages,
 cancellation, multi-file commits, private-file exclusion, rejected-push retries,
@@ -332,8 +327,6 @@ Use `--preview` to display the interface without changes. `--no-color`, `--plain
 `NO_COLOR`, and `TERM=dumb` select plain status lines. `--verbose` streams
 command diagnostics.
 
-Installer options: `--yes` skips installation confirmation, `--no-chsh` skips the
-login-shell prompt, and `--skip-deps` assumes dependencies are already installed.
 `ZSHCFG_HOME` selects an alternate target home for fixtures/staging without changing
 HOME; account changes are disabled for alternate homes. `ZSHCFG_REMOTE` and
 `ZSHCFG_BRANCH` select a fork/branch for standalone bootstrap. Git-backed source

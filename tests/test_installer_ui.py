@@ -89,14 +89,14 @@ exec "$REAL_LN" "$@"
         (self.home / '.nanorc').write_text('# original editor\n')
         return seed, tools
 
-    def install(self, seed, tools, *, input=None):
+    def install(self, seed, tools, *, input=None, options=()):
         return subprocess.run([BASH, '-c',
                                'export REAL_LN="$(command -v ln)"; '
                                'export PATH="$1:$PATH"; '
                                'installer="$2/install.sh"; shift 2; '
                                'exec bash "$installer" --skip-deps --no-chsh "$@"',
                                'ui-test', self.bash_path(tools), self.bash_path(seed),
-                               *(['--yes'] if input is None else [])],
+                               *options],
                               cwd=ROOT, env=self.env, text=True, encoding='utf-8',
                               input=input, capture_output=True, timeout=20)
 
@@ -105,7 +105,7 @@ exec "$REAL_LN" "$@"
 
     def test_redirected_preview_is_plain_and_does_not_install(self):
         output = self.command('install.sh', '--preview')
-        self.assertTrue(output.startswith('dotfiles installer '))
+        self.assertTrue(output.startswith('pvtcfg '))
         self.assertIn('Preview only (no changes).', output)
         self.assertIn('Back up and link dotfiles', output)
         self.assertIn('done 6 | skipped 1 | warnings 1 | failed 0', output)
@@ -125,21 +125,49 @@ exec "$REAL_LN" "$@"
                     self.assertTrue(output.isascii())
                 self.assertFalse(self.home.exists())
 
-    def test_decline_and_eof_cancel_before_changes(self):
-        for response in ('n\n', ''):
-            with self.subTest(response=response):
-                output = self.command('install.sh', input=response)
-                self.assertIn('Installation cancelled.', output)
-                self.assertFalse(self.home.exists())
+    def test_safe_mode_can_decline_deployment(self):
+        seed, tools = self.installer_fixture()
+        result = self.install(seed, tools, options=('--safe',), input='invalid\ny\nn\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Enter y or n', result.stdout)
+        self.assertIn('Installation partially complete', result.stdout)
+        self.assertNotIn('next: exec zsh', result.stdout)
+        self.assertEqual((self.home / '.zshrc').read_text(), '# original startup\n')
+        self.assertEqual(list(self.home.glob('.zshrc.bak.*')), [])
 
-    def test_login_shell_confirmation_still_requires_yes(self):
-        confirm = self.source.split('confirm() {', 1)[1].split('show_install_prompt() {', 1)[0]
-        script = self.fixture / 'login-shell.sh'
-        script.write_text(UI + '\nconfirm() {' + confirm
-                          + "if confirm 'Change login shell?' 'y/N'; then exit 99; fi\n",
-                          encoding='utf-8', newline='\n')
-        output = self.command(self.bash_path(script), input='\n')
-        self.assertIn('[y/N]', output)
+    def test_login_shell_uses_privileged_target_and_verifies_account(self):
+        login = self.source.split('account_shell() {', 1)[1].split('# Open user-controlled', 1)[0]
+        script = self.fixture / 'login.sh'
+        script.write_text('set -eu\naccount_shell() {' + login + r'''
+INSTALL_USER=fixture INSTALL_HOME=$PWD CONFIG_HOME=$PWD NO_CHSH=false
+shell="$PWD/fake/zsh"; saved=/bin/bash
+command() { printf '%s\n' "$shell"; }
+getent() { printf 'fixture:x:1000:1000::/home/fixture:%s\n' "$saved"; }
+grep() { return 0; }
+approve() { return 0; }
+ui_detail() { :; }
+as_admin() {
+  [[ "$*" == "chsh -s $shell fixture" ]]
+  if [[ "$MODE" == change ]]; then saved=$3; fi
+}
+MODE=$1
+offer_default_shell
+echo "$LOGIN_OUTCOME"
+''', encoding='utf-8', newline='\n')
+        self.assertEqual(self.command(self.bash_path(script), 'change').strip(), 'done')
+        self.assertEqual(self.command(self.bash_path(script), 'unchanged').strip(), 'warning')
+
+    def test_crlf_config_stops_before_activation(self):
+        seed, tools = self.installer_fixture()
+        # Keep CRLF in the permanent checkout just as an affected installation would.
+        result = self.install(seed, tools)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.home / '.local/share/zshcfg/repo/zsh/aliases.zsh'
+        config.write_bytes(b'alias demo=true\r\n')
+        result = self.install(seed, tools)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CRLF', result.stderr)
+        self.assertEqual(len(list(self.home.glob('.zshrc.bak.*'))), 1)
 
     def test_help_describes_existing_switches(self):
         output = self.command('install.sh', '--help')
@@ -155,7 +183,7 @@ exec "$REAL_LN" "$@"
         self.assertIn('  done     Configuration checkout', result.stdout)
         self.assertIn('  done     Back up and link dotfiles', result.stdout)
         self.assertNotIn('Linked:', result.stdout)
-        self.assertIn('Cloning into', result.stdout)
+        self.assertNotIn('Cloning into', result.stdout)
         self.assertEqual(result.stderr, '')
         self.assertIn('next: exec zsh', result.stdout)
         logs = list((self.home / '.local/state/zshcfg').glob('install-*.log'))
@@ -181,34 +209,33 @@ exec "$REAL_LN" "$@"
         self.assertFalse((self.home / '.p10k.zsh').exists())
 
     def test_administrator_prompt_bypasses_log(self):
-        admin = 'as_admin() {' + self.source.split('as_admin() {', 1)[1].split('as_user() {', 1)[0]
+        auth = self.source.split('authorize() {', 1)[1].split('for option in', 1)[0]
         script = self.fixture / 'auth.sh'
-        script.write_text('set -euo pipefail\n' + UI + '\n' + admin + '''
+        script.write_text('set -euo pipefail\n' + UI + '\nauthorize() {' + auth + '''
 exec 3>&1 4<&0 5>&2
 (( EUID != 0 )) || exit 0
 sudo() {
-  if [[ "$1" == -v ]]; then
-    printf 'authentication prompt\\n'
-  else
-    [[ "$1" == -n ]] || return 89
-    printf 'package diagnostics\\n' >&2
-  fi
+  case "$1" in
+    -v) echo 'authentication prompt' ;;
+    -n) echo 'package diagnostics' ;;
+    *) exit 99 ;;
+  esac
 }
 ui_setup false false false
 UI_LOG="${BASH_SOURCE[0]}.log"
-ui_begin 0 static
+authorize
+trap 'kill "$AUTH_PID"; wait "$AUTH_PID" || true' EXIT
 as_admin package >> "$UI_LOG" 2>&1
-ui_end done
+as_admin chsh >> "$UI_LOG" 2>&1
 ''', encoding='utf-8', newline='\n')
         output = self.command(script.relative_to(ROOT).as_posix())
         if not output:
-            self.skipTest('requires a non-root caller for administrator authentication')
-        self.assertIn('authentication prompt', output)
-        self.assertIn('package diagnostics', output)
+            self.skipTest('requires a non-root caller')
+        self.assertEqual(output.count('authentication prompt'), 1)
+        self.assertNotIn('package diagnostics', output)
         log = Path(str(script) + '.log').read_text()
-        self.assertIn('package diagnostics', log)
+        self.assertEqual(log.count('package diagnostics'), 2)
         self.assertNotIn('authentication prompt', log)
-
 
     def test_embedded_ui_matches_the_only_source(self):
         self.command('-n', 'lib/ui.sh')
@@ -367,6 +394,15 @@ ui_preview
         for line in clean.splitlines():
             if line.startswith(b'  '):
                 self.assertLess(len(line), 36, line)
+
+    @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')
+    def test_wide_terminal_uses_actual_width(self):
+        child, master = self.terminal('COLUMNS=132 bash install.sh --preview')
+        raw = self.terminal_read(master, lambda data: b'backups: none' in data)
+        self.assertEqual(child.wait(timeout=5), 0)
+        clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', raw).decode('utf-8')
+        widths = [len(line) for line in clean.splitlines() if '8/8 100%' in line]
+        self.assertTrue(any(120 <= width < 132 for width in widths), widths)
 
     @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')
     def test_terminal_prompt_is_immediate_and_stays_static(self):

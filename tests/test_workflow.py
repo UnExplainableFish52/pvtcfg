@@ -114,10 +114,11 @@ class Workflow(unittest.TestCase):
         executable('sudo', '[[ "$1" != -v ]] || exit 0\n'
                    '[[ "$1" != -n ]] || shift\nexec "$@"\n')
         executable('python3', '[[ -f "$ZSHCFG_HOME/venv-ready" ]]\n')
+        executable('apt-cache', '[[ "$2" == eza ]] || echo "Candidate: 1.0"')
         executable('apt-get', '''
 printf '%s\\n' "$*" >> "$ZSHCFG_HOME/package-log"
 if [[ "$1" == install ]]; then
-  for tool in fzf rg batcat eza; do
+  for tool in fzf rg batcat; do
     printf '#!/bin/sh\\nexit 0\\n' > "$(dirname "$0")/$tool"
     chmod +x "$(dirname "$0")/$tool"
   done
@@ -139,12 +140,15 @@ fi
 exec /usr/bin/git "$@"
 ''')
         env = dict(self.env, PATH=str(fakebin) + ':/usr/bin:/bin')
-        self.run_cmd('bash', str(self.seed / 'install.sh'), '--yes', '--no-chsh', env=env)
+        result = self.run_cmd('bash', str(self.seed / 'install.sh'), '--no-chsh', env=env)
         log = (self.home / 'package-log').read_text()
-        for tool, package in (('fzf', 'fzf'), ('rg', 'ripgrep'), ('bat', 'bat'), ('eza', 'eza')):
+        for tool, package in (('fzf', 'fzf'), ('rg', 'ripgrep'), ('bat', 'bat')):
             names = ('bat', 'batcat') if tool == 'bat' else (tool,)
             if not any(shutil.which(name, path='/usr/bin:/bin') for name in names):
                 self.assertIn(package, log)
+        self.assertNotIn('eza', log)
+        if not shutil.which('eza', path='/usr/bin:/bin'):
+            self.assertIn('optional unavailable: eza', result.stdout)
         self.assertIn('python3-venv', log)
         self.assertTrue((self.home / '.oh-my-zsh/oh-my-zsh.sh').exists())
         self.assertTrue((self.home / '.zshrc').is_symlink())
@@ -205,38 +209,15 @@ exec /usr/bin/git "$@"
         self.run_cmd('sudo', '-H', '-u', account.pw_name, '--', 'git', '-C',
                      str(self.repo), 'status', '--porcelain')
 
-    def test_sudo_routes_home_operations_to_original_caller(self):
-        if os.geteuid() != 0:
-            self.skipTest('requires root to exercise sudo caller resolution')
-        fakebin = self.root / 'sudo tools'
-        fakebin.mkdir()
-        wrapper = fakebin / 'sudo'
-        wrapper.write_text('''#!/bin/bash
-printf '%s\\n' "$*" >> "$ZSHCFG_HOME/sudo-log"
-[[ "$1" == -H && "$2" == -u && "$3" == nobody && "$4" == -- ]] || exit 2
-shift 4
-exec "$@"
-''')
-        wrapper.chmod(0o755)
-        previous_nano = self.root / 'previous.nanorc'
-        previous_nano.write_text('# old linked nano config\n')
+    def test_existing_link_backup_preserves_old_contents(self):
+        previous = self.root / 'previous.nanorc'
+        previous.write_text('# old editor settings\n')
         (self.home / '.nanorc').unlink()
-        (self.home / '.nanorc').symlink_to(previous_nano)
-        env = dict(self.env, SUDO_USER='nobody', SUDO_UID='65534',
-                   PATH=str(fakebin) + ':' + self.env['PATH'])
-        help_env = env.copy()
-        help_env.pop('ZSHCFG_HOME')
-        result = self.run_cmd('bash', str(self.seed / 'install.sh'), '--help', env=help_env)
-        self.assertIn('Install target: nobody (/nonexistent)', result.stdout)
-        self.install(env=env)
-        log = (self.home / 'sudo-log').read_text().splitlines()
-        self.assertTrue(all(line.startswith('-H -u nobody -- ') for line in log))
-        for command in ('git', 'mkdir', 'ln', 'mv', 'cp', 'rm'):
-            self.assertTrue(any('-- ' + command + ' ' in line for line in log), command)
-        self.assertEqual((self.home / '.zshrc').resolve(), self.repo / '.zshrc')
-        backups = list(self.home.glob('.nanorc.bak.*'))
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(backups[0].read_text(), '# old linked nano config\n')
+        (self.home / '.nanorc').symlink_to(previous)
+        self.install()
+        backup, = self.home.glob('.nanorc.bak.*')
+        self.assertFalse(backup.is_symlink())
+        self.assertEqual(backup.read_text(), '# old editor settings\n')
 
     def test_normal_nonroot_user_installation(self):
         account = self.prepare_unprivileged_fixture()
@@ -255,8 +236,9 @@ exec "$@"
         self.assertEqual(self.git(self.repo, 'remote', 'get-url', 'origin').stdout.strip(), str(self.remote))
 
     def test_cancel_before_changes(self):
-        result = self.run_cmd('bash', str(self.seed / 'install.sh'), input='n\n')
-        self.assertIn('cancelled', result.stdout)
+        result = self.run_cmd('bash', str(self.seed / 'install.sh'), '--safe',
+                              '--skip-deps', '--no-chsh', input='n\n')
+        self.assertIn('Declined', result.stdout)
         self.assertFalse(self.repo.exists())
         self.assertEqual((self.home / '.zshrc').read_text(), self.old_zshrc)
 

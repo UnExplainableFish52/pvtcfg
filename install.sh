@@ -88,7 +88,7 @@ ui_help() {
 ui_open() {
   UI_LOG="$1"
   printf '%slog:%s %s%s%s\n\n' "$UI_CYAN" "$UI_RESET" \
-    "$UI_DIM" "${UI_LOG:-(preview)}" "$UI_RESET" >&3
+    "$UI_DIM" "${2:-${UI_LOG:-(preview)}}" "$UI_RESET" >&3
   if [[ -n "$UI_LOG" && "$UI_MIRROR" == false ]]; then
     printf 'zshcfg: tee unavailable; prompts will use the terminal directly.\n' >&5
   fi
@@ -366,6 +366,7 @@ fail() { ui_error "$*"; exit 1; }
 declare -a INSTALLED=() BACKUPS=() LINK_SOURCES=()
 ACTIVATING=false
 AUTH_PID=''
+ADMIN_LOG_DIR='' TARGET_LOG=''
 PARTIAL=false CONFIG_READY=false COMPONENTS_READY=true TOOLS_READY=true
 exec 3>&1 4<&0 5>&2
 
@@ -381,18 +382,19 @@ rollback() {
     for (( i=${#INSTALLED[@]}-1; i>=0; i-- )); do
       if [[ -z "${BACKUPS[i]}" ]]; then
         if [[ -z "${LINK_SOURCES[i]}" || ( -L "${INSTALLED[i]}" && "${INSTALLED[i]}" -ef "${LINK_SOURCES[i]}" ) ]]; then
-          rm -f -- "${INSTALLED[i]}"
+          as_user rm -f -- "${INSTALLED[i]}"
         fi
       elif [[ -e "${BACKUPS[i]}" || -L "${BACKUPS[i]}" ]]; then
         # A failed copy or move can leave the original in place.
         if [[ -e "${INSTALLED[i]}" || -L "${INSTALLED[i]}" ]]; then
           [[ -L "${INSTALLED[i]}" && "${INSTALLED[i]}" -ef "${LINK_SOURCES[i]}" ]] || continue
         fi
-        mv -T -- "${BACKUPS[i]}" "${INSTALLED[i]}"
+        as_user mv -T -- "${BACKUPS[i]}" "${INSTALLED[i]}"
       fi
     done
   fi
   if (( result != 0 )); then
+    publish_admin_log || true
     ui_report_failure "$result" || true
     ui_summary "$result" ${BACKUPS[@]+"${BACKUPS[@]}"} || true
   fi
@@ -461,6 +463,29 @@ authorize() {
 as_admin() {
   if (( EUID == 0 )); then ui_external quiet "$@"
   else ui_external quiet sudo -n "$@"; fi
+}
+
+as_user() {
+  if (( EUID == 0 && INSTALL_UID != 0 )); then
+    sudo -n -H -u "$INSTALL_USER" -- env GIT_TERMINAL_PROMPT=0 "$@"
+  else
+    "$@"
+  fi
+}
+
+publish_admin_log() {
+  [[ -n "$ADMIN_LOG_DIR" ]] || return 0
+  # Open the destination as the original user and refuse to replace a file.
+  if as_user bash -c 'umask 077; set -o noclobber; cat > "$1"' install-log "$TARGET_LOG" < "$LOG_FILE"; then
+    rm -f -- "$LOG_FILE"
+    rmdir -- "$ADMIN_LOG_DIR"
+    ADMIN_LOG_DIR=''
+    LOG_FILE="$TARGET_LOG" UI_LOG="$TARGET_LOG"
+  else
+    UI_LOG="$LOG_FILE"
+    ui_error "Could not copy the log. The private log is at $LOG_FILE." >&5
+    return 1
+  fi
 }
 
 for option in "$@"; do
@@ -563,8 +588,8 @@ clone_dependency() {
     fi
     if ! approve "Install ${UI_LABELS[$index]}?"; then COMPONENTS_READY=false; ui_end skipped Declined; return; fi
     ui_detail "Installing ${UI_LABELS[$index]}" work
-    ui_external quiet mkdir -p -- "$(dirname -- "$destination")"
-    ui_external quiet git clone --depth=1 "$url" "$destination"
+    ui_external quiet as_user mkdir -p -- "$(dirname -- "$destination")"
+    ui_external quiet as_user git clone --depth=1 "$url" "$destination"
     outcome=done
   fi
   [[ -f "$destination/$expected" ]] || fail "Incomplete dependency: $destination (expected $expected)."
@@ -586,42 +611,42 @@ install_dependencies() {
 }
 
 validate_zsh() {
-  if LC_ALL=C grep -q $'\r$' -- "$1"; then fail "CRLF in $1. Save with LF line endings and rerun."; fi
-  ui_external quiet zsh -n -f "$1"
+  if as_user env LC_ALL=C grep -q $'\r$' -- "$1"; then fail "CRLF in $1. Save with LF line endings and rerun."; fi
+  ui_external quiet as_user zsh -n -f "$1"
 }
 
 prepare_repo() {
   if [[ ! -e "$REPO" ]]; then
     if ! approve 'Clone the configuration checkout?'; then CHECKOUT_STATE=skipped; CHECKOUT_DETAIL=Declined; return; fi
     ui_detail 'Cloning configuration' work
-    ui_external quiet mkdir -p -- "$(dirname -- "$REPO")"
+    ui_external quiet as_user mkdir -p -- "$(dirname -- "$REPO")"
   fi
   [[ ! -L "$REPO" ]] || fail "The permanent checkout cannot be a symlink: $REPO"
   if [[ -e "$REPO" ]]; then
     [[ -d "$REPO/.git" ]] || fail "Existing path is not a normal Git checkout: $REPO"
     CHECKOUT_STATE=unchanged
     local changes
-    changes="$(git -C "$REPO" status --porcelain --untracked-files=no)"
+    changes="$(as_user git -C "$REPO" status --porcelain --untracked-files=no)"
     if [[ -n "$changes" ]]; then CHECKOUT_DETAIL='Local edits preserved'; else CHECKOUT_DETAIL='Existing checkout'; fi
   elif [[ -f "$SCRIPT_DIR/.zshrc" && -f "$SCRIPT_DIR/bin/zshcfg" && -d "$SCRIPT_DIR/.git" ]]; then
     local source_status
-    source_status="$(git -C "$SCRIPT_DIR" status --porcelain)" || fail 'The installing user must be able to read the source Git checkout.'
+    source_status="$(as_user git -C "$SCRIPT_DIR" status --porcelain)" || fail 'The installing user must be able to read the source Git checkout.'
     [[ -z "$source_status" ]] || fail 'The source checkout has uncommitted changes. Commit them before installing.'
-    ui_external quiet git clone --no-hardlinks "$SCRIPT_DIR" "$REPO"
+    ui_external quiet as_user git clone --no-hardlinks "$SCRIPT_DIR" "$REPO"
     # A local clone should continue syncing with the original online remote.
     local source_remote source_branch
-    source_remote="$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || printf '%s' "$REMOTE")"
-    ui_external quiet git -C "$REPO" remote set-url origin "$source_remote"
-    source_branch="$(git -C "$REPO" symbolic-ref --short HEAD)"
-    ui_external quiet git -C "$REPO" config "branch.$source_branch.remote" origin
-    ui_external quiet git -C "$REPO" config "branch.$source_branch.merge" "refs/heads/$source_branch"
+    source_remote="$(as_user git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || printf '%s' "$REMOTE")"
+    ui_external quiet as_user git -C "$REPO" remote set-url origin "$source_remote"
+    source_branch="$(as_user git -C "$REPO" symbolic-ref --short HEAD)"
+    ui_external quiet as_user git -C "$REPO" config "branch.$source_branch.remote" origin
+    ui_external quiet as_user git -C "$REPO" config "branch.$source_branch.merge" "refs/heads/$source_branch"
   else
-    ui_external quiet git clone --branch "$BRANCH" "$REMOTE" "$REPO"
+    ui_external quiet as_user git clone --branch "$BRANCH" "$REMOTE" "$REPO"
   fi
   [[ -f "$REPO/bin/zshcfg" && -f "$REPO/.zshrc" && -f "$REPO/VERSION" && -d "$REPO/zsh" ]] || fail 'The selected remote does not contain the new zshcfg layout. Select the implementation branch until it is merged.'
   ui_notice 'Validating shell syntax'
-  ui_external quiet bash -n "$REPO/install.sh"
-  ui_external quiet bash -n "$REPO/bin/zshcfg"
+  ui_external quiet as_user bash -n "$REPO/install.sh"
+  ui_external quiet as_user bash -n "$REPO/bin/zshcfg"
   local file
   for file in "$REPO/.zshrc" "$REPO/.p10k.zsh" "$REPO"/zsh/*.zsh; do validate_zsh "$file"; done
   [[ -f "$REPO/.nanorc" ]] || fail 'The checkout is missing .nanorc.'
@@ -641,14 +666,14 @@ link_file() {
   if [[ -n "$backup" ]]; then
     if [[ -L "$destination" && -f "$destination" ]]; then
       # Freeze old linked contents; later Git updates must not alter the backup.
-      ui_external quiet cp -pL -- "$destination" "$backup"
-      ui_external quiet rm -- "$destination"
+      ui_external quiet as_user cp -pL -- "$destination" "$backup"
+      ui_external quiet as_user rm -- "$destination"
     else
-      ui_external quiet mv -T -- "$destination" "$backup"
+      ui_external quiet as_user mv -T -- "$destination" "$backup"
     fi
     ui_notice "Backup: $backup"
   fi
-  ui_external quiet ln -sT -- "$source" "$destination"
+  ui_external quiet as_user ln -sT -- "$source" "$destination"
   ui_notice "Linked: $destination"
 }
 
@@ -684,13 +709,13 @@ activate_config() {
   DEPLOY_DETAIL="Links: $changes, backups: $backups"
   if ! approve "Apply configuration ($DEPLOY_DETAIL)?"; then DEPLOY_STATE=skipped; DEPLOY_DETAIL=Declined; return; fi
   ui_detail "$DEPLOY_DETAIL" work
-  ui_external quiet mkdir -p -- "$CONFIG_HOME/.zsh_config" "$CONFIG_HOME/.local/bin"
+  ui_external quiet as_user mkdir -p -- "$CONFIG_HOME/.zsh_config" "$CONFIG_HOME/.local/bin"
   ACTIVATING=true
   for (( i=0; i<${#sources[@]}; i++ )); do link_file "${sources[i]}" "${destinations[i]}"; done
   # Never overwrite an existing local override (including symlinks).
   if [[ ! -e "$CONFIG_HOME/.zsh_config/local.zsh" && ! -L "$CONFIG_HOME/.zsh_config/local.zsh" ]]; then
     INSTALLED+=("$local_file") BACKUPS+=('') LINK_SOURCES+=('')
-    (umask 077; ui_external quiet cp -- "$REPO/zsh/local.example.zsh" "$CONFIG_HOME/.zsh_config/local.zsh")
+    ui_external quiet as_user install -m 600 -- "$REPO/zsh/local.example.zsh" "$local_file"
   fi
   for ((i=0; i<${#sources[@]}; i++)); do
     [[ -L "${destinations[i]}" && "${destinations[i]}" -ef "${sources[i]}" ]] || fail "Link verification failed: ${destinations[i]}"
@@ -754,14 +779,10 @@ offer_default_shell() {
   fi
 }
 
-# Open user-controlled files and log paths with the target user's privileges.
-if (( EUID == 0 && INSTALL_UID != 0 )); then
-  exec sudo -H -u "$INSTALL_USER" -- env ZSHCFG_HOME="$CONFIG_HOME" ZSHCFG_REMOTE="$REMOTE" ZSHCFG_BRANCH="$BRANCH" bash "${BASH_SOURCE[0]}" "$@"
-fi
 if [[ "$CONFIG_HOME" == "$INSTALL_HOME" && "$(uname -s)" == Linux ]]; then
   account="$(getent passwd "$INSTALL_USER")" || fail "Cannot resolve the target account: $INSTALL_USER"
   IFS=: read -r _ _ account_uid _ _ account_home _ <<< "$account"
-  [[ "$account_uid" == "$EUID" && "$account_home" == "$INSTALL_HOME" ]] || fail 'Account and HOME disagree. Run as the intended user or specify ZSHCFG_HOME for staging.'
+  [[ "$account_uid" == "$INSTALL_UID" && "$account_home" == "$INSTALL_HOME" ]] || fail 'Account and HOME disagree. Run as the intended user or specify ZSHCFG_HOME for staging.'
 fi
 if [[ "$SKIP_DEPS" != true || ( "$NO_CHSH" != true && "$CONFIG_HOME" == "$INSTALL_HOME" ) ]]; then
   [[ "$(uname -s)" == Linux ]] || fail 'Run the installer in Linux or WSL.'
@@ -772,14 +793,19 @@ ui_header
 mode=automatic
 if [[ "$SAFE" == true ]]; then mode=safe; fi
 printf '%s | %s | %s\n' "$INSTALL_USER" "$CONFIG_HOME" "$mode" >&3
-mkdir -p -- "$CONFIG_HOME/.local/state/zshcfg"
+as_user mkdir -p -- "$CONFIG_HOME/.local/state/zshcfg"
 if command -v flock >/dev/null; then
   exec 7< "$CONFIG_HOME/.local/state/zshcfg"
   flock -n 7 || fail 'Another installation is in progress.'
 fi
-LOG_FILE="$CONFIG_HOME/.local/state/zshcfg/install-$STAMP.log"
-bash -c 'umask 077; set -o noclobber; : > "$1"' install-log "$LOG_FILE"
-ui_open "$LOG_FILE"
+TARGET_LOG="$CONFIG_HOME/.local/state/zshcfg/install-$STAMP.log"
+LOG_FILE="$TARGET_LOG"
+if (( EUID == 0 && INSTALL_UID != 0 )); then
+  ADMIN_LOG_DIR="$(mktemp -d /tmp/pvtcfg-log.XXXXXXXX)"
+  LOG_FILE="$ADMIN_LOG_DIR/install.log"
+fi
+(umask 077; set -o noclobber; : > "$LOG_FILE")
+ui_open "$LOG_FILE" "$TARGET_LOG"
 {
   if [[ "$SKIP_DEPS" != true ]]; then install_dependencies
   else for index in 0 1 2 3 4; do ui_skip "$index"; done; fi
@@ -806,4 +832,5 @@ ui_open "$LOG_FILE"
     ui_end "$LOGIN_OUTCOME" "$LOGIN_DETAIL"
   else ui_skip 7 'Configuration skipped'; fi
 } >> "$LOG_FILE" 2>&1
+publish_admin_log || PARTIAL=true
 ui_summary 0 ${BACKUPS[@]+"${BACKUPS[@]}"}

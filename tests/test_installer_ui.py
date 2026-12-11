@@ -136,9 +136,11 @@ exec "$REAL_LN" "$@"
         self.assertEqual(list(self.home.glob('.zshrc.bak.*')), [])
 
     def test_login_shell_uses_privileged_target_and_verifies_account(self):
-        login = self.source.split('account_shell() {', 1)[1].split('# Open user-controlled', 1)[0]
+        account = self.source.split('account_shell() {', 1)[1].split('\n}\n', 1)[0]
+        login = self.source.split('offer_default_shell() {', 1)[1].split('\n}\n', 1)[0]
         script = self.fixture / 'login.sh'
-        script.write_text('set -eu\naccount_shell() {' + login + r'''
+        script.write_text('set -eu\naccount_shell() {' + account
+                          + '\n}\noffer_default_shell() {' + login + '\n}\n' + r'''
 INSTALL_USER=fixture INSTALL_HOME=$PWD CONFIG_HOME=$PWD NO_CHSH=false
 shell="$PWD/fake/zsh"; saved=/bin/bash
 command() { printf '%s\n' "$shell"; }

@@ -82,7 +82,7 @@ ui_help() {
 ui_open() {
   UI_LOG="$1"
   printf '%slog:%s %s%s%s\n\n' "$UI_CYAN" "$UI_RESET" \
-    "$UI_DIM" "${UI_LOG:-(preview)}" "$UI_RESET" >&3
+    "$UI_DIM" "${2:-${UI_LOG:-(preview)}}" "$UI_RESET" >&3
   if [[ -n "$UI_LOG" && "$UI_MIRROR" == false ]]; then
     printf 'zshcfg: tee unavailable; prompts will use the terminal directly.\n' >&5
   fi

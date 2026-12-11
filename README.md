@@ -19,7 +19,8 @@ bash install.sh
 Run the installer as your normal Linux user. It authenticates with sudo before
 opening the dashboard. Package installation and the login-shell change use
 that authorization. Git, backups, validation and deployment run as the target
-user. Starting with `sudo bash install.sh` selects the original sudo caller.
+user. Starting with `sudo bash install.sh` selects the original sudo caller
+and uses the privileges already granted by sudo.
 In a root container, a direct root invocation targets the container's root account.
 
 The default run checks ten tool capabilities, four shell components, the
@@ -39,7 +40,8 @@ as the login shell. Run `exec zsh` in your current terminal to load the result.
 The progress percentage counts resolved stages, including unchanged and skipped
 work. Interactive terminals show elapsed seconds per stage. Redirected output,
 `TERM=dumb`, `NO_COLOR`, and `--plain` use status lines. Detailed command output
-is saved under `~/.local/state/zshcfg/install-*.log`. Failures show the stage,
+is saved under `~/.local/state/zshcfg/install-*.log`. An explicit sudo run copies
+the private log to the target user's directory at exit. Failures show the stage,
 exit code, recent diagnostics and log location. A declined deployment also skips
 the login-shell change.
 

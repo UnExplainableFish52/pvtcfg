@@ -405,6 +405,24 @@ ui_preview
         clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', raw).decode('utf-8')
         widths = [len(line) for line in clean.splitlines() if '8/8 100%' in line]
         self.assertTrue(any(120 <= width < 132 for width in widths), widths)
+        self.assertIn(b'\x1b[1m\x1b[95mpvtcfg\x1b[0m', raw)
+        self.assertIn(b'\x1b[1mConfiguration checkout', raw)
+        self.assertIn(b'\x1b[32mdone', raw)
+        self.assertIn(b'\x1b[1m\x1b[33mInstallation complete with warnings\x1b[0m', raw)
+
+    @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')
+    def test_verbose_retains_color_without_animation_and_no_color_disables_it(self):
+        for prefix in ('', 'NO_COLOR=1 '):
+            with self.subTest(no_color=bool(prefix)):
+                child, master = self.terminal(prefix + 'bash install.sh --preview --verbose')
+                raw = self.terminal_read(master, lambda data: b'backups: none' in data)
+                self.assertEqual(child.wait(timeout=5), 0)
+                self.assertNotIn(b'\x1b[?25l', raw)
+                if prefix:
+                    self.assertNotIn(b'\x1b', raw)
+                else:
+                    self.assertIn(b'\x1b[32mdone', raw)
+                    self.assertIn(b'\x1b[1m\x1b[33mwarning', raw)
 
     @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')
     def test_terminal_prompt_is_immediate_and_stays_static(self):

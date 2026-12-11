@@ -27,9 +27,13 @@ ui_setup() {
   esac
   if command -v tee >/dev/null 2>&1; then UI_MIRROR=true; fi
   if [[ ! -t 1 || "${TERM:-dumb}" == dumb || -n "${NO_COLOR+x}" ||
-        "$plain" == true || "$no_color" == true || "$UI_VERBOSE" == true ]]; then
+        "$plain" == true || "$no_color" == true ]]; then
     return 0
   fi
+  UI_BRAND=$'\033[95m'
+  UI_RESET=$'\033[0m' UI_BOLD=$'\033[1m' UI_CYAN=$'\033[36m' UI_GREEN=$'\033[32m'
+  UI_YELLOW=$'\033[33m' UI_RED=$'\033[31m' UI_DIM=$'\033[2m'
+  if [[ "$UI_VERBOSE" == true ]]; then return 0; fi
   if command -v tput >/dev/null 2>&1; then
     columns="${columns:-$(tput cols 2>/dev/null || true)}"
     rows="${rows:-$(tput lines 2>/dev/null || true)}"
@@ -39,15 +43,12 @@ ui_setup() {
   fi
   if [[ "$columns" =~ ^[0-9]{1,4}$ ]] && (( 10#$columns >= 32 )); then
     UI_WIDTH=$((10#$columns))
-    UI_BRAND=$'\033[95m'
     UI_ANIMATE=true
-    UI_RESET=$'\033[0m' UI_BOLD=$'\033[1m' UI_CYAN=$'\033[36m' UI_GREEN=$'\033[32m'
-    UI_YELLOW=$'\033[33m' UI_RED=$'\033[31m' UI_DIM=$'\033[2m'
   fi
 }
 
 ui_header() {
-  local key value title="pvtcfg" metadata width system="${OSTYPE:-unknown}" separator='|'
+  local key value title=pvtcfg metadata system="${OSTYPE:-unknown}" separator='|'
   if [[ -r /etc/os-release ]]; then
     while IFS='=' read -r key value; do
       if [[ "$key" == PRETTY_NAME ]]; then
@@ -58,15 +59,16 @@ ui_header() {
     done < /etc/os-release
   fi
   if [[ "$UI_UTF8" == true ]]; then separator='·'; fi
+  metadata=" $separator Personal Shell Configuration $separator $(ui_clean "$system")"
   if [[ "$UI_ANIMATE" == true ]]; then
-    system="$(ui_clean "$system")"
-    metadata=" $separator Personal Shell Configuration $separator $system"
-    width=$((UI_WIDTH - ${#title} - 1))
-    printf '%s%s%s%s%s%s\n' "$UI_BOLD$UI_BRAND" "$title" "$UI_RESET" \
-      "$UI_DIM" "${metadata:0:width}" "$UI_RESET" >&3
-  else
-    printf 'pvtcfg %s Personal Shell Configuration %s %s\n' "$separator" "$separator" "$system" >&3
+    metadata="${metadata:0:$((UI_WIDTH - ${#title} - 1))}"
   fi
+  printf '%s%s%s%s\n' "$UI_BOLD$UI_BRAND" "$title" "$UI_RESET" "$metadata" >&3
+}
+
+ui_target() {
+  printf '%s%s%s | %s | %s%s%s\n' "$UI_BOLD" "$1" "$UI_RESET" "$2" \
+    "$UI_CYAN" "$3" "$UI_RESET" >&3
 }
 
 ui_notice() { printf '  %s\n' "$*"; }
@@ -123,32 +125,39 @@ ui_mark() {
     pending|skipped) UI_COLOR="$UI_DIM" ;;
     running) UI_COLOR="$UI_CYAN" ;;
     done) UI_COLOR="$UI_GREEN" ;;
-    warning) UI_COLOR="$UI_YELLOW" ;;
-    failed) UI_COLOR="$UI_RED" ;;
+    warning) UI_COLOR="$UI_BOLD$UI_YELLOW" ;;
+    failed) UI_COLOR="$UI_BOLD$UI_RED" ;;
   esac
 }
 
 ui_line() {
   local index="$1" state="${UI_STATES[$1]}" frame="$2" elapsed="$3"
-  local time='' label="${UI_LABELS[$1]}" width label_color=''
+  local time='' label="${UI_LABELS[$1]}" width label_color='' body
   ui_mark "$state" "$frame"
   if [[ "$state" != pending ]]; then time="${elapsed}s"; fi
   case "$state" in
-    running) label_color="$UI_BOLD$UI_CYAN" ;;
+    running|processing) label_color="$UI_BOLD" ;;
     pending|skipped) label_color="$UI_DIM" ;;
     warning|failed) label_color="$UI_COLOR" ;;
   esac
   local detail="${UI_DETAILS[$index]}" state_label="$state"
   [[ "$state" != running ]] || state_label=checking
-  if (( UI_WIDTH >= 64 )); then
-    printf -v label '%-11s %-25s %s' "$state_label" "$label" "$detail"
-  elif [[ -n "$detail" ]]; then
-    label+="  $detail"
-  fi
   width=$((UI_WIDTH - 6 - ${#time}))
-  printf -v UI_ROW '\r  %s%s%s %s%-*.*s%s %s%s%s\033[K\n' \
-    "$UI_COLOR" "$UI_SYMBOL" "$UI_RESET" "$label_color" "$width" "$width" "$label" "$UI_RESET" \
-    "$UI_DIM" "$time" "$UI_RESET"
+  if (( UI_WIDTH >= 64 )); then
+    local detail_width=$((width - 38))
+    printf -v body '%s%-11s%s %s%-25s%s %-*.*s' \
+      "$UI_COLOR" "$state_label" "$UI_RESET" "$label_color" "$label" "$UI_RESET" \
+      "$detail_width" "$detail_width" "$detail"
+  else
+    local label_width=${#label}
+    if (( label_width > width )); then label_width=$width; fi
+    local detail_width=$((width - label_width))
+    if [[ -n "$detail" ]]; then detail="  $detail"; fi
+    printf -v body '%s%.*s%s%-*.*s' "$label_color" "$label_width" "$label" "$UI_RESET" \
+      "$detail_width" "$detail_width" "$detail"
+  fi
+  printf -v UI_ROW '\r  %s%s%s %s %s%s%s\033[K\n' "$UI_COLOR" "$UI_SYMBOL" "$UI_RESET" \
+    "$body" "$UI_DIM" "$time" "$UI_RESET"
 }
 
 ui_clear() {
@@ -221,7 +230,7 @@ ui_begin() {
   elif [[ "$UI_ANIMATE" == true ]]; then
     ui_draw '-'
   else
-    printf '  running  %s\n' "$UI_STAGE" >&3
+    printf '  %srunning%s  %s%s%s\n' "$UI_CYAN" "$UI_RESET" "$UI_BOLD" "$UI_STAGE" "$UI_RESET" >&3
   fi
 }
 
@@ -263,7 +272,9 @@ ui_end() {
   if [[ "$UI_ANIMATE" == true ]]; then
     ui_draw '-'
   else
-    printf '  %-8s %s (%ss) %s\n' "$state" "$UI_STAGE" "$elapsed" "${UI_DETAILS[$UI_INDEX]}" >&3
+    ui_mark "$state"
+    printf '  %s%-8s%s %s (%ss) %s\n' "$UI_COLOR" "$state" "$UI_RESET" \
+      "$UI_STAGE" "$elapsed" "${UI_DETAILS[$UI_INDEX]}" >&3
   fi
   if [[ -n "$UI_LOG" && "$state" != failed ]]; then
     printf '\n%s: %s (%ss)\n' "$UI_STAGE" "$state" "$elapsed" >> "$UI_LOG" || true
@@ -300,9 +311,10 @@ ui_external() {
 }
 
 ui_report_failure() {
-  local status="$1"
+  local status="$1" style='' reset=''
   if (( UI_FAILED == 0 )); then UI_FAILED=1; fi
-  printf 'zshcfg: Failed during %s (exit %s)\n' "$UI_STAGE" "$status" >&5
+  if [[ -t 5 ]]; then style="$UI_BOLD$UI_RED"; reset="$UI_RESET"; fi
+  printf '%szshcfg: Failed during %s (exit %s)%s\n' "$style" "$UI_STAGE" "$status" "$reset" >&5
   if [[ -n "$UI_LOG" ]]; then
     if [[ -s "$UI_LOG" ]]; then tail -n 5 -- "$UI_LOG" >&5 || true; fi
     printf 'log: %s\n' "$UI_LOG" >&5
@@ -315,13 +327,17 @@ ui_report_failure() {
 ui_summary() {
   local status="$1" path label='backups:' warning_color="$UI_DIM" failure_color="$UI_DIM"
   shift
-  if (( UI_WARNINGS > 0 )); then warning_color="$UI_YELLOW"; fi
-  if (( UI_FAILED > 0 )); then failure_color="$UI_RED"; fi
-  local result='Installation complete'
-  if (( status != 0 )); then result='Installation stopped'
-  elif [[ "${PARTIAL:-false}" == true ]]; then result='Installation partially complete'
-  elif (( UI_WARNINGS > 0 )); then result='Installation complete with warnings'; fi
-  printf '\n%s%s%s\n' "$UI_BOLD" "$result" "$UI_RESET" >&3
+  if (( UI_WARNINGS > 0 )); then warning_color="$UI_BOLD$UI_YELLOW"; fi
+  if (( UI_FAILED > 0 )); then failure_color="$UI_BOLD$UI_RED"; fi
+  local result='Installation complete' result_color="$UI_GREEN"
+  if (( status != 0 )); then
+    result='Installation stopped' result_color="$UI_RED"
+  elif [[ "${PARTIAL:-false}" == true ]]; then
+    result='Installation partially complete' result_color="$UI_YELLOW"
+  elif (( UI_WARNINGS > 0 )); then
+    result='Installation complete with warnings' result_color="$UI_YELLOW"
+  fi
+  printf '\n%s%s%s\n' "$UI_BOLD$result_color" "$result" "$UI_RESET" >&3
   printf '%sdone %d%s | %sskipped %d%s | %swarnings %d%s | %sfailed %d%s | %stotal %ss%s\n' \
     "$UI_GREEN" "$UI_DONE" "$UI_RESET" "$UI_DIM" "$UI_SKIPPED" "$UI_RESET" \
     "$warning_color" "$UI_WARNINGS" "$UI_RESET" "$failure_color" "$UI_FAILED" "$UI_RESET" \
@@ -334,7 +350,9 @@ ui_summary() {
   done
   if [[ "$label" == backups: ]]; then printf 'backups: none\n' >&3; fi
   if [[ -n "$UI_LOG" ]]; then printf 'log: %s\n' "$UI_LOG" >&3; fi
-  if [[ "$status" == 0 && "$UI_PREVIEW" == false && "${CONFIG_READY:-false}" == true ]]; then printf 'next: exec zsh\n' >&3; fi
+  if [[ "$status" == 0 && "$UI_PREVIEW" == false && "${CONFIG_READY:-false}" == true ]]; then
+    printf 'next: %s%s%s\n' "$UI_BOLD$UI_CYAN" 'exec zsh' "$UI_RESET" >&3
+  fi
   return 0
 }
 
@@ -792,7 +810,7 @@ export GIT_TERMINAL_PROMPT=0
 ui_header
 mode=automatic
 if [[ "$SAFE" == true ]]; then mode=safe; fi
-printf '%s | %s | %s\n' "$INSTALL_USER" "$CONFIG_HOME" "$mode" >&3
+ui_target "$INSTALL_USER" "$CONFIG_HOME" "$mode"
 as_user mkdir -p -- "$CONFIG_HOME/.local/state/zshcfg"
 if command -v flock >/dev/null; then
   exec 7< "$CONFIG_HOME/.local/state/zshcfg"

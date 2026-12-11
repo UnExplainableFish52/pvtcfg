@@ -327,7 +327,7 @@ otherwise those checks are reported as skipped.
 
 Use `--preview` to display the interface without changes. `--no-color`, `--plain`,
 `NO_COLOR`, and `TERM=dumb` select plain status lines. `--verbose` streams
-command diagnostics.
+command diagnostics with color and bold status text on supported terminals.
 
 `ZSHCFG_HOME` selects an alternate target home for fixtures/staging without changing
 HOME; account changes are disabled for alternate homes. `ZSHCFG_REMOTE` and

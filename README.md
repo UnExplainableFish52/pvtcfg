@@ -16,29 +16,27 @@ curl -fL https://raw.githubusercontent.com/UnExplainableFish52/pvtcfg/main/insta
 bash install.sh
 ```
 
-The installer opens with a centered **Wake Up Neo!** banner in gold, green, and
-cyan. It supports truecolor, 256-color and basic ANSI terminals.
-Installation uses a compact live checklist: a rotating `| / - \\` marks the active
-step, and `*` marks a completed step. No extra display tools are required.
+The installer tracks packages, each shell component, the configuration checkout,
+dotfiles, and the login shell. Interactive terminals show elapsed time and progress
+through those stages. Commands that may prompt run in the foreground with their
+output visible. Redirected output uses plain status lines.
 
-To preview the welcome and checklist without changing any files:
+To preview the interface without changing any files:
 
 ```sh
 bash install.sh --preview
 ```
 
-The installer uses the wide ASCII banner at 78 columns and up. Narrow terminals,
-`--no-color`, `NO_COLOR`, `TERM=dumb`, `--plain`, and redirected output use a
-compact text title. The CLI help menu also uses the banner, with space for a
-two-column indent.
-Plain and redirected output use a static checklist without cursor controls.
-Routine package-manager, Git and file-link output goes to a private log under
-`~/.local/state/zshcfg/install-*.log`. A failure marks the active step with `!`,
-shows the last 15 log lines, and prints the full log path. Password and login-shell
-prompts stay visible. The completion screen lists edit, reload, publish, pull,
-command-reference and log locations.
+Press Enter at `[Y/n]` to install and replace existing configuration files after
+backing them up. Type `n` to cancel. Changing the default login shell is a separate
+prompt that requires a yes.
 
-The installer asks before proceeding and before changing the default login shell.
+Routine package-manager, Git and file-link output goes to a private log under
+`~/.local/state/zshcfg/install-*.log`. On failure, the installer names the stage,
+shows the exit status and the last 20 log lines, and prints the full log path.
+Authentication prompts use the terminal. Use `--verbose` to stream command
+diagnostics while keeping the log.
+
 Both `bash pvtcfg/install.sh` and `sudo bash pvtcfg/install.sh` are supported.
 Without sudo, it requests elevation only for missing system packages. With sudo,
 it resolves the original caller through the account database, keeps package
@@ -320,17 +318,19 @@ The portable publish tests use real local Git remotes to check prompted messages
 cancellation, multi-file commits, private-file exclusion, rejected-push retries,
 second-machine pulls, and LF checkouts. Only Zsh syntax validation is stubbed in
 that portable suite; the Linux workflow suite exercises real Zsh.
-The installer UI tests check the welcome, palettes, width and locale fallbacks,
-preview/cancellation without changes, spinner lifecycle, captured output, error
-reporting and configuration activation with isolated homes. Portable activation
+The installer UI tests cover preview, confirmation, prompt visibility, output
+capture, failure reporting, and configuration activation in isolated homes.
+Edit `lib/ui.sh` for installer UI changes, then run
+`bash tools/sync-installer-ui.sh` to regenerate the standalone installer. The
+same command with `--check` detects a stale bundle. Portable activation
 tests stub Zsh syntax validation; real Zsh checks remain in the Linux workflow suite.
 The unexp tests cover lesson coverage, command explanations, CLI routing and literal
 topic handling. Live alias/function inspection checks run when Zsh is installed;
 otherwise those checks are reported as skipped.
 
-Installer display options: `--preview` displays the interface without changes,
-`--no-color` disables ANSI styling, and `--plain` uses a compact, unstyled title.
-`NO_COLOR` and `TERM=dumb` also disable ANSI styling.
+Use `--preview` to display the interface without changes. `--no-color`, `--plain`,
+`NO_COLOR`, and `TERM=dumb` select plain status lines. `--verbose` streams
+command diagnostics.
 
 Installer options: `--yes` skips installation confirmation, `--no-chsh` skips the
 login-shell prompt, and `--skip-deps` assumes dependencies are already installed.

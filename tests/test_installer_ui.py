@@ -1,16 +1,27 @@
 #!/usr/bin/env python3
 """Check installer rendering and isolated activation; never change the real HOME."""
+import errno
 import os
-from pathlib import Path
+import queue
 import re
+import select
+import signal
+from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
+
+try:
+    import pty
+except ImportError:
+    pty = None
 
 ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which('bash')
-ANSI = re.compile(r'\x1b\[[0-9;]*m')
+UI = (ROOT / 'lib/ui.sh').read_text(encoding='utf-8')
 
 
 @unittest.skipUnless(BASH, 'Bash is required')
@@ -43,7 +54,7 @@ class InstallerUI(unittest.TestCase):
             value = '/' + value[0].lower() + value[2:]
         return value
 
-    def installer_fixture(self, animated=False, failing_link=False):
+    def installer_fixture(self, failing_link=False):
         seed = self.fixture / 'seed'
         seed.mkdir()
         for name in ('.zshrc', '.p10k.zsh', '.nanorc', 'VERSION', '.gitattributes',
@@ -53,9 +64,6 @@ class InstallerUI(unittest.TestCase):
             shutil.copyfile(ROOT / name, target)
         shutil.copytree(ROOT / 'zsh', seed / 'zsh')
         shutil.copytree(ROOT / 'bin', seed / 'bin')
-        if animated:
-            source = self.source.replace('init_style\n', 'init_style\nset_palette truecolor\n', 1)
-            (seed / 'install.sh').write_text(source, encoding='utf-8', newline='\n')
         for args in (('init', '-b', 'main'), ('add', '.'),
                      ('-c', 'user.name=UI test', '-c', 'user.email=test@example.invalid',
                       'commit', '-m', 'Fixture')):
@@ -81,31 +89,26 @@ exec "$REAL_LN" "$@"
         (self.home / '.nanorc').write_text('# original editor\n')
         return seed, tools
 
-    def install(self, seed, tools):
+    def install(self, seed, tools, *, input=None):
         return subprocess.run([BASH, '-c',
                                'export REAL_LN="$(command -v ln)"; '
                                'export PATH="$1:$PATH"; '
-                               'exec bash "$2/install.sh" --yes --skip-deps --no-chsh',
-                               'ui-test', self.bash_path(tools), self.bash_path(seed)],
+                               'installer="$2/install.sh"; shift 2; '
+                               'exec bash "$installer" --skip-deps --no-chsh "$@"',
+                               'ui-test', self.bash_path(tools), self.bash_path(seed),
+                               *(['--yes'] if input is None else [])],
                               cwd=ROOT, env=self.env, text=True, encoding='utf-8',
-                              capture_output=True, timeout=20)
-
-    def render(self, width=80, mode='truecolor'):
-        # Exercise the actual reusable UI functions, before the install entrypoint.
-        # Explicit palettes allow deterministic coverage without faking a TTY.
-        ui = self.source.split('# sudo may change', 1)[0]
-        script = self.fixture / 'render.sh'
-        script.write_text(ui + f'\nUI_WIDTH={width}; '
-                          f'set_palette {mode}; banner\n', encoding='utf-8', newline='\n')
-        return self.command(script.relative_to(ROOT).as_posix())
+                              input=input, capture_output=True, timeout=20)
 
     def test_bash_syntax(self):
         self.command('-n', 'install.sh')
 
     def test_redirected_preview_is_plain_and_does_not_install(self):
         output = self.command('install.sh', '--preview')
-        self.assertTrue(output.startswith('Wake Up Neo!\n  Preview only; no files changed.\n'))
-        self.assertEqual(output.count('  *  '), 4)
+        self.assertTrue(output.startswith('dotfiles installer '))
+        self.assertIn('Preview only (no changes).', output)
+        self.assertIn('Back up and link dotfiles', output)
+        self.assertIn('done 6 | skipped 1 | warnings 1 | failed 0', output)
         self.assertNotIn('\x1b', output)
         self.assertFalse(self.home.exists())
 
@@ -113,92 +116,48 @@ exec "$REAL_LN" "$@"
         for args, extra in [
             (['--plain'], {}), (['--no-color'], {}),
             ([], {'NO_COLOR': ''}), ([], {'TERM': 'dumb'}),
-            ([], {'LC_ALL': 'C'}), ([], {'COLUMNS': '008'}),
-            ([], {'COLUMNS': 'invalid'}), ([], {'COLUMNS': '000'}),
+            ([], {'LC_ALL': 'C'}),
         ]:
             with self.subTest(args=args, env=extra):
                 output = self.command('install.sh', '--preview', *args, extra=extra)
                 self.assertNotIn('\x1b', output)
-                self.assertTrue(output.isascii())
+                if extra.get('LC_ALL') == 'C':
+                    self.assertTrue(output.isascii())
                 self.assertFalse(self.home.exists())
 
-    def test_confirmation_cancels_before_changes(self):
-        output = self.command('install.sh', input='n\n')
-        self.assertIn('Installation cancelled.', output)
-        self.assertFalse(self.home.exists())
+    def test_decline_and_eof_cancel_before_changes(self):
+        for response in ('n\n', ''):
+            with self.subTest(response=response):
+                output = self.command('install.sh', input=response)
+                self.assertIn('Installation cancelled.', output)
+                self.assertFalse(self.home.exists())
+
+    def test_login_shell_confirmation_still_requires_yes(self):
+        confirm = self.source.split('confirm() {', 1)[1].split('show_install_prompt() {', 1)[0]
+        script = self.fixture / 'login-shell.sh'
+        script.write_text(UI + '\nconfirm() {' + confirm
+                          + "if confirm 'Change login shell?' 'y/N'; then exit 99; fi\n",
+                          encoding='utf-8', newline='\n')
+        output = self.command(self.bash_path(script), input='\n')
+        self.assertIn('[y/N]', output)
 
     def test_help_describes_existing_switches(self):
         output = self.command('install.sh', '--help')
-        for option in ('--preview', '--plain', '--no-color', '--skip-deps', '--no-chsh'):
+        for option in ('--preview', '--plain', '--no-color', '--skip-deps', '--no-chsh', '--verbose'):
             self.assertIn(option, output)
         self.assertFalse(self.home.exists())
 
-    def test_banner_uses_three_colors_and_ascii_glyphs(self):
-        for mode, colors in [
-            ('truecolor', ('38;2;247;211;111', '38;2;111;220;124', '38;2;48;187;219')),
-            ('256', ('38;5;222', '38;5;120', '38;5;80')),
-            ('basic', ('33', '32', '36')),
-        ]:
-            with self.subTest(mode=mode):
-                output = self.render(mode=mode)
-                for color in colors:
-                    self.assertIn(f'\x1b[{color}m', output)
-                self.assertTrue(output.isascii())
-                self.assertTrue(output.endswith('\x1b[0m\n\n'))
-
-    def test_title_is_centered_and_welcome_fits_terminal(self):
-        for width in (20, 32, 40, 77, 78, 80, 120):
-            with self.subTest(width=width):
-                lines = ANSI.sub('', self.render(width=width)).splitlines()
-                self.assertTrue(all(len(line) <= width for line in lines))
-                if width >= 78:
-                    title = lines[1:6]
-                    self.assertTrue(all('#' in line for line in title))
-                    left = min(len(line) - len(line.lstrip()) for line in title)
-                    right = max(len(line.rstrip()) for line in title)
-                    self.assertEqual(left, (width - 78) // 2)
-                    self.assertEqual(right - left, 78)
-                else:
-                    self.assertEqual(lines[1].strip(), 'Wake Up Neo!')
-                    self.assertEqual(len(lines[1]) - len(lines[1].lstrip()), (width - 12) // 2)
-
-    def test_no_promotional_copy_or_dashboard(self):
-        output = ANSI.sub('', self.render())
-        self.assertIn('Zsh environment setup', output)
-        copy = self.source.replace('Oh My Zsh', '').replace('oh-my-zsh', '')
-        self.assertNotRegex(copy, r'\b[Mm]y\b|\bI (?:am|can|need)\b|ideal workspace')
-        self.assertNotRegex(output.lower(), r'\byour\b|every machine|ultimate|shell environment')
-        self.assertLessEqual(len(output.splitlines()), 22)
-
-    def test_spinner_updates_one_line_and_stops_before_completion(self):
-        ui = self.source.split('# sudo may change', 1)[0]
-        script = self.fixture / 'spinner.sh'
-        script.write_text(ui + '''
-exec 3>&1
-set_palette truecolor
-step 1 'Tools and plugins'
-sleep 0.55
-complete_step
-[[ -z "$SPINNER_PID" ]]
-printf 'stopped\\n'
-sleep 0.2
-''', encoding='utf-8', newline='\n')
-        output = self.command(script.relative_to(ROOT).as_posix())
-        for frame in '|/-\\':
-            self.assertIn(f'{frame}\x1b[0m  Tools and plugins', output)
-        self.assertIn('\x1b[2K', output)
-        self.assertIn('*\x1b[0m  Tools and plugins', output)
-        self.assertTrue(output.endswith('stopped\n'))
-
-    def test_install_is_quiet_and_keeps_diagnostics_in_a_log(self):
+    def test_enter_installs_and_keeps_backups_and_diagnostics(self):
         seed, tools = self.installer_fixture()
-        result = self.install(seed, tools)
+        result = self.install(seed, tools, input='\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count('  *  '), 4)
+        self.assertIn('  skipped  Packages', result.stdout)
+        self.assertIn('  done     Configuration checkout', result.stdout)
+        self.assertIn('  done     Back up and link dotfiles', result.stdout)
         self.assertNotIn('Linked:', result.stdout)
-        self.assertNotIn('Cloning into', result.stdout)
+        self.assertIn('Cloning into', result.stdout)
         self.assertEqual(result.stderr, '')
-        self.assertIn('shcfghelp', result.stdout)
+        self.assertIn('next: exec zsh', result.stdout)
         logs = list((self.home / '.local/state/zshcfg').glob('install-*.log'))
         self.assertEqual(len(logs), 1)
         log = logs[0].read_text()
@@ -208,49 +167,254 @@ sleep 0.2
         self.assertIn('shcfghelp', (self.home / '.zsh_config/aliases.zsh').read_text(encoding='utf-8'))
         self.assertIn('# original startup', next(self.home.glob('.zshrc.bak.*')).read_text())
 
-    def test_failure_stops_spinner_reports_error_and_rolls_back(self):
-        seed, tools = self.installer_fixture(animated=True, failing_link=True)
+    def test_failure_reports_stage_and_rolls_back(self):
+        seed, tools = self.installer_fixture(failing_link=True)
         result = self.install(seed, tools)
         self.assertEqual(result.returncode, 29, result.stdout + result.stderr)
-        self.assertIn('!\x1b[0m  Dotfiles', result.stdout)
-        self.assertNotIn('Configuration ready.', result.stdout)
+        self.assertNotIn('next: exec zsh', result.stdout)
         self.assertIn('simulated link failure', result.stderr)
-        self.assertIn('Full log:', result.stderr)
+        self.assertIn('log:', result.stderr)
         self.assertIn('restoring replaced configuration', result.stderr)
-        self.assertIn('Installation stopped during: Dotfiles', result.stderr)
+        self.assertIn('Failed during Back up and link dotfiles (exit 29)', result.stderr)
         self.assertEqual((self.home / '.zshrc').read_text(), '# original startup\n')
         self.assertEqual((self.home / '.nanorc').read_text(), '# original editor\n')
         self.assertFalse((self.home / '.p10k.zsh').exists())
 
-    def test_administrator_prompt_pauses_spinner_and_bypasses_log(self):
-        ui = self.source.split('# sudo may change', 1)[0]
+    def test_administrator_prompt_bypasses_log(self):
         admin = 'as_admin() {' + self.source.split('as_admin() {', 1)[1].split('as_user() {', 1)[0]
         script = self.fixture / 'auth.sh'
-        script.write_text(ui + admin + '''
+        script.write_text('set -euo pipefail\n' + UI + '\n' + admin + '''
 exec 3>&1 4<&0 5>&2
 (( EUID != 0 )) || exit 0
-set_palette truecolor
 sudo() {
   if [[ "$1" == -v ]]; then
-    [[ -z "$SPINNER_PID" ]] || return 88
     printf 'authentication prompt\\n'
   else
-    [[ "$1" == -n && -n "$SPINNER_PID" ]] || return 89
+    [[ "$1" == -n ]] || return 89
     printf 'package diagnostics\\n' >&2
   fi
 }
-step 1 'Tools and plugins'
-as_admin package >> "${BASH_SOURCE[0]}.log" 2>&1
-complete_step
+ui_setup false false false
+UI_LOG="${BASH_SOURCE[0]}.log"
+ui_begin 0 static
+as_admin package >> "$UI_LOG" 2>&1
+ui_end done
 ''', encoding='utf-8', newline='\n')
         output = self.command(script.relative_to(ROOT).as_posix())
         if not output:
             self.skipTest('requires a non-root caller for administrator authentication')
         self.assertIn('authentication prompt', output)
-        self.assertNotIn('package diagnostics', output)
+        self.assertIn('package diagnostics', output)
         log = Path(str(script) + '.log').read_text()
         self.assertIn('package diagnostics', log)
         self.assertNotIn('authentication prompt', log)
+
+
+    def test_embedded_ui_matches_the_only_source(self):
+        self.command('-n', 'lib/ui.sh')
+        self.command('-n', 'tools/sync-installer-ui.sh')
+        self.command('tools/sync-installer-ui.sh', '--check')
+        fixture = self.fixture / 'bundle'
+        (fixture / 'tools').mkdir(parents=True)
+        (fixture / 'lib').mkdir()
+        shutil.copy2(ROOT / 'install.sh', fixture)
+        shutil.copy2(ROOT / 'tools/sync-installer-ui.sh', fixture / 'tools')
+        (fixture / 'lib/ui.sh').write_text(UI + '\n# stale embed\n', encoding='utf-8')
+        sync = fixture / 'tools/sync-installer-ui.sh'
+        result = subprocess.run([BASH, self.bash_path(sync), '--check'], cwd=ROOT,
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.command(self.bash_path(sync))
+        self.command(self.bash_path(sync), '--check')
+
+    def test_verbose_preserves_errexit_and_current_shell(self):
+        log = self.bash_path(self.fixture / 'verbose.log')
+        script = r"""
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1 5>&2
+UI_VERBOSE=true
+ui_setup false false false
+UI_LOG="$1/verbose.log"
+trap 'status=$?; ui_stop; if (( status )); then ui_end failed; ui_report_failure "$status"; fi; exit "$status"' EXIT
+ui_begin 0 static
+cd "$1"
+export UI_FIXTURE='exported'
+source ./state.sh
+[[ "$PWD" == "$1" && "$FROM_SOURCE" == yes ]]
+tee() { command tee "$@"; return 19; }
+{
+    ui_external quiet bash -c 'printf "command succeeded\n"'
+    ui_external quiet bash -c 'printf "raw diagnostic: %s\n" "$UI_FIXTURE"; exit 37'
+    printf 'errexit was ignored\n'
+} >> "$UI_LOG" 2>&1
+ui_end done
+"""
+        (self.fixture / 'state.sh').write_text('FROM_SOURCE=yes\n', encoding='utf-8')
+        result = subprocess.run([BASH, '-c', script, 'ui-test', self.bash_path(self.fixture)],
+                                cwd=ROOT, env=self.env, capture_output=True, text=True,
+                                encoding='utf-8', timeout=10)
+        self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
+        self.assertIn('command succeeded', result.stdout)
+        self.assertIn('raw diagnostic: exported', result.stdout)
+        self.assertIn('Could not mirror command output', result.stderr)
+        self.assertIn('Failed during Packages (exit 37)', result.stderr)
+        self.assertIn(log, result.stderr)
+        self.assertNotIn('errexit was ignored', (self.fixture / 'verbose.log').read_text())
+
+    def test_unterminated_prompt_is_visible_before_input(self):
+        script = r"""
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1 5>&2
+ui_setup false false false
+UI_LOG="$1"
+ui_begin 0 static
+ui_external prompt bash -c 'printf "Fake password: " >&2; read -r answer; [[ "$answer" == reply ]]'
+ui_end done
+"""
+        log = self.fixture / 'prompt.log'
+        with subprocess.Popen([BASH, '-c', script, 'ui-test', self.bash_path(log)],
+                              cwd=ROOT, env=self.env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
+            output = queue.Queue()
+
+            def wait_for_prompt():
+                captured = b''
+                while not captured.endswith(b'Fake password: '):
+                    byte = child.stdout.read(1)
+                    if not byte:
+                        break
+                    captured += byte
+                output.put(captured)
+
+            reader = threading.Thread(target=wait_for_prompt, daemon=True)
+            reader.start()
+            try:
+                visible = output.get(timeout=5)
+                self.assertTrue(visible.endswith(b'Fake password: '), visible)
+                self.assertNotIn(b'\x1b', visible)
+                child.stdin.write(b'reply\n')
+                child.stdin.flush()
+                self.assertEqual(child.wait(timeout=5), 0, child.stdout.read())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                reader.join(timeout=5)
+        contents = log.read_text()
+        self.assertIn('Fake password: ', contents)
+        self.assertIn('Packages: done', contents)
+        self.assertNotIn('reply', contents)
+
+
+    @staticmethod
+    def terminal_read(master, until, timeout=5):
+        data = b''
+        deadline = time.monotonic() + timeout
+        while not until(data):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                raise AssertionError(f'Terminal output timed out: {data!r}')
+            try:
+                chunk = os.read(master, 8192)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            data += chunk
+        return data
+
+    def terminal(self, script):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        try:
+            child = subprocess.Popen([BASH, '-c', script], cwd=ROOT, env=self.env,
+                                     stdin=slave, stdout=slave, stderr=slave,
+                                     start_new_session=True)
+        finally:
+            os.close(slave)
+        self.addCleanup(self.stop_terminal, child)
+        return child, master
+
+    @staticmethod
+    def stop_terminal(child):
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=5)
+
+    @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')
+    def test_narrow_terminal_fits_and_uses_ascii_in_c_locale(self):
+        script = r"""
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1 5>&2
+export LC_ALL=C
+COLUMNS=36
+ui_setup false false true
+trap ui_stop EXIT
+ui_preview
+"""
+        child, master = self.terminal(script)
+        raw = self.terminal_read(master, lambda data: b'backups: none' in data)
+        self.assertEqual(child.wait(timeout=5), 0)
+        self.assertIn(b'\x1b[?25l', raw)
+        self.assertIn(b'\x1b[?25h', raw)
+        self.assertIn(b'8/8 100%', raw)
+        clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', raw)
+        self.assertTrue(clean.isascii())
+        for line in clean.splitlines():
+            if line.startswith(b'  '):
+                self.assertLess(len(line), 36, line)
+
+    @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')
+    def test_terminal_prompt_is_immediate_and_stays_static(self):
+        script = r"""
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1 5>&2
+COLUMNS=42
+ui_setup false false false
+[[ "$UI_ANIMATE" == true ]]
+UI_LOG=/dev/null
+ui_begin 0 static
+ui_external prompt bash -c 'printf "Fake password: " >&2; read -r answer; [[ "$answer" == reply ]]'
+ui_end done
+printf 'prompt finished\n'
+"""
+        child, master = self.terminal(script)
+        prompt = b'Fake password: '
+        raw = self.terminal_read(master, lambda data: prompt in data)
+        self.assertEqual(raw.partition(prompt)[2], b'')
+        self.assertNotIn(b'\x1b[?25l', raw)
+        self.assertFalse(select.select([master], [], [], 0.4)[0])
+        os.write(master, b'reply\n')
+        self.assertIn(b'prompt finished',
+                      self.terminal_read(master, lambda data: b'prompt finished' in data))
+        self.assertEqual(child.wait(timeout=5), 0)
+
+    @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')
+    def test_interrupt_stops_renderer_and_restores_cursor(self):
+        script = r"""
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1 5>&2
+COLUMNS=42
+ui_setup false false true
+trap 'exit 130' INT
+trap 'status=$?; spinner=$UI_SPINNER_PID; ui_stop; ! kill -0 "$spinner" 2>/dev/null; printf "renderer stopped\n"; exit "$status"' EXIT
+ui_begin 6 animate
+sleep 30
+"""
+        child, master = self.terminal(script)
+        before = self.terminal_read(master, lambda data: b'0/8' in data)
+        self.assertIn(b'\x1b[?25l', before)
+        os.killpg(child.pid, signal.SIGINT)
+        after = self.terminal_read(master, lambda data: b'renderer stopped' in data)
+        self.assertIn(b'\x1b[?25h', after)
+        self.assertIn(b'renderer stopped', after)
+        self.assertEqual(child.wait(timeout=5), 130)
 
 
 if __name__ == '__main__':

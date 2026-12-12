@@ -105,11 +105,11 @@ exec "$REAL_LN" "$@"
 
     def test_redirected_preview_is_plain_and_does_not_install(self):
         output = self.command('install.sh', '--preview')
-        self.assertTrue(output.startswith('pvtcfg init on '))
+        self.assertTrue(output.startswith('pvtcfg init\n'))
         self.assertRegex(output, r'Started  \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}')
-        self.assertIn('  CPU  ', output)
-        self.assertIn('  RAM  ', output)
-        self.assertIn('Local IP  ', output)
+        self.assertIn('  System Information\n', output)
+        for label in ('OS', 'Kernel', 'Uptime', 'CPU', 'RAM', 'Local IP'):
+            self.assertRegex(output, rf'(?m)^  {label} +\S')
         self.assertIn('Preview only (no changes).', output)
         self.assertIn('Back up and link dotfiles', output)
         self.assertIn('done 6 | skipped 1 | warnings 1 | failed 0', output)
@@ -128,16 +128,42 @@ ip() {
 }
 MODE=$1
 ui_setup true false false
-if [[ "$MODE" == narrow ]]; then UI_ANIMATE=true UI_WIDTH=36; fi
 ui_header
 '''
         for mode, address in (('dual', '192.0.2.7'), ('ipv6', '2001:db8::1'), ('offline', 'unavailable')):
             with self.subTest(mode=mode):
                 output = self.command('-c', script, 'ui-test', mode)
                 self.assertIn(f'Local IP  {address}\n', output)
-        narrow = self.command('-c', script, 'ui-test', 'narrow')
-        self.assertIn('\n  Local IP  2001:db8::1\n', narrow)
-        self.assertTrue(all(len(line) < 36 for line in narrow.splitlines() if line.startswith('  ')))
+
+    def test_system_information_colors_values_and_fits_terminal_width(self):
+        script = r'''
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1
+UI_WIDTH=$1 UI_UTF8=$2 UI_DIM=$'\e[2m' UI_RESET=$'\e[0m'
+UI_LIGHT_TEAL=$'\e[96m' UI_LIGHT_YELLOW=$'\e[93m'
+ui_system_information 'Ubuntu 26.04.1 LTS' '6.17.0-25-generic' '2d 3h 12m' \
+  '13th Gen Intel Core i5-13420H (12 logical CPUs)' '7.1 / 7.6 GiB available' '192.0.2.7'
+'''
+        for width, utf8 in ((36, False), (80, True)):
+            with self.subTest(width=width, utf8=utf8):
+                output = self.command('-c', script, 'ui-test', str(width), str(utf8).lower())
+                self.assertIn('OS        \x1b[96mUbuntu 26.04.1 LTS', output)
+                self.assertIn('Kernel    \x1b[96m6.17.0-25-generic', output)
+                self.assertIn('Uptime    \x1b[93m2d 3h 12m', output)
+                self.assertIn('CPU       \x1b[96m13th Gen Intel', output)
+                self.assertIn('RAM       \x1b[93m7.1 / 7.6 GiB', output)
+                self.assertIn('Local IP  \x1b[96m192.0.2.7', output)
+                clean = re.sub(r'\x1b\[[0-9]*m', '', output).splitlines()
+                left, right, bottom = ('╭', '╮', '╰') if utf8 else ('+', '+', '+')
+                self.assertTrue(clean[0].startswith(f'  {left}'))
+                self.assertTrue(clean[0].endswith(right))
+                self.assertTrue(clean[-1].startswith(f'  {bottom}'))
+                self.assertIn('System Information', clean[0])
+                self.assertEqual(len({len(line) for line in clean}), 1)
+                self.assertLess(len(clean[0]), width)
+                if width == 36:
+                    self.assertGreater(len(clean), 8)
 
     def test_plain_color_and_locale_fallbacks(self):
         for args, extra in [
@@ -459,8 +485,9 @@ ui_preview
         widths = [len(line) for line in clean.splitlines() if '8/8 100%' in line]
         self.assertTrue(any(120 <= width < 132 for width in widths), widths)
         self.assertIn(b'\x1b[1m\x1b[95mpvtcfg\x1b[0m', raw)
-        self.assertIn(b' init on \x1b[96m', raw)
-        self.assertIn(b'\x1b[93mRAM\x1b[0m', raw)
+        self.assertIn('╭─ System Information', clean)
+        self.assertIn(b'OS        \x1b[96m', raw)
+        self.assertIn(b'CPU       \x1b[96m', raw)
         self.assertIn(b'\x1b[1mConfiguration checkout', raw)
         self.assertIn(b'\x1b[32mdone', raw)
         self.assertIn(b'\x1b[1m\x1b[33mInstallation complete with warnings\x1b[0m', raw)

@@ -27,9 +27,10 @@ The default run checks ten tool capabilities, four shell components, the
 configuration checkout, dotfiles and the account's login shell. It installs
 missing tools, backs up replaced files, verifies deployed links and sets Zsh
 as the login shell. Run `exec zsh` in your current terminal to load the result.
-The dashboard opens with the detected distro, local start time, CPU, available
-and total RAM, and a local IP address when available. It reads the IP from the
-machine's network interfaces.
+The dashboard opens with the local start time and a System Information panel
+showing the distro, kernel version, uptime, CPU, available and total RAM, and a
+local IP address when available. It reads the IP from the machine's network
+interfaces.
 
 For Powerlevel10k icons, choose **Hack Nerd Font Mono** in your terminal profile.
 On a local Linux terminal, the installer suggests this font if Fontconfig is

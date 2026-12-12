@@ -8,7 +8,7 @@ UI_TOTAL=${#UI_LABELS[@]} UI_DONE=0 UI_SKIPPED=0 UI_WARNINGS=0 UI_FAILED=0
 UI_INDEX=-1 UI_STARTED=0 UI_STEP_STARTED=0 UI_FRAME_HEIGHT=0
 UI_ANIMATE=false UI_VERBOSE=false UI_UTF8=false UI_MIRROR=false
 UI_SPINNER_PID='' UI_CURSOR_HIDDEN=false UI_PREVIEW=false
-UI_LOG='' UI_STAGE='Preflight' UI_WIDTH=80 UI_STARTED_AT=''
+UI_LOG='' UI_STAGE='Preflight' UI_WIDTH=0 UI_STARTED_AT=''
 UI_BRAND='' UI_RESET='' UI_BOLD='' UI_CYAN='' UI_GREEN='' UI_YELLOW='' UI_RED='' UI_DIM=''
 UI_LIGHT_TEAL='' UI_LIGHT_YELLOW=''
 
@@ -22,26 +22,26 @@ ui_setup() {
     *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UI_UTF8=true ;;
   esac
   if command -v tee >/dev/null 2>&1; then UI_MIRROR=true; fi
-  if [[ ! -t 1 || "${TERM:-dumb}" == dumb || -n "${NO_COLOR+x}" ||
-        "$plain" == true || "$no_color" == true ]]; then
-    return 0
+  if [[ ! -t 1 || "${TERM:-dumb}" == dumb ]]; then return 0; fi
+  if [[ -z "$columns" ]] && command -v tput >/dev/null 2>&1; then
+    columns="$(tput cols 2>/dev/null || true)"
   fi
+  if [[ "$columns" =~ ^[0-9]{1,4}$ ]] && (( 10#$columns >= 32 )); then
+    UI_WIDTH=$((10#$columns))
+  fi
+  if [[ -n "${NO_COLOR+x}" || "$plain" == true || "$no_color" == true ]]; then return 0; fi
   UI_BRAND=$'\033[95m'
   UI_RESET=$'\033[0m' UI_BOLD=$'\033[1m' UI_CYAN=$'\033[36m' UI_GREEN=$'\033[32m'
   UI_YELLOW=$'\033[33m' UI_RED=$'\033[31m' UI_DIM=$'\033[2m'
   UI_LIGHT_TEAL=$'\033[96m' UI_LIGHT_YELLOW=$'\033[93m'
-  if [[ "$UI_VERBOSE" == true ]]; then return 0; fi
-  if command -v tput >/dev/null 2>&1; then
-    columns="${columns:-$(tput cols 2>/dev/null || true)}"
-    rows="${rows:-$(tput lines 2>/dev/null || true)}"
+  if [[ "$UI_VERBOSE" == true ]] || (( UI_WIDTH == 0 )); then return 0; fi
+  if [[ -z "$rows" ]] && command -v tput >/dev/null 2>&1; then
+    rows="$(tput lines 2>/dev/null || true)"
   fi
   if [[ "$rows" =~ ^[0-9]{1,4}$ ]] && (( 10#$rows > 0 && 10#$rows <= UI_TOTAL + 1 )); then
     return 0
   fi
-  if [[ "$columns" =~ ^[0-9]{1,4}$ ]] && (( 10#$columns >= 32 )); then
-    UI_WIDTH=$((10#$columns))
-    UI_ANIMATE=true
-  fi
+  UI_ANIMATE=true
 }
 
 ui_os_name() {
@@ -56,26 +56,74 @@ ui_os_name() {
   printf '%s' "${pretty:-${name:-$(uname -s 2>/dev/null || printf '%s' "${OSTYPE:-unknown}")}}"
 }
 
-ui_header_fact() {
-  local label="$1" color="$2" value="$3" chunk
-  local width=$((UI_WIDTH - ${#label} - 5))
-  printf '  %s%s%s  ' "$color" "$label" "$UI_RESET" >&3
-  if [[ "$UI_ANIMATE" == true ]]; then
-    while (( ${#value} > width )); do
-      chunk="${value:0:width}"
-      if [[ "${value:width:1}" != ' ' && "$chunk" == *' '* ]]; then chunk="${chunk% *}"; fi
-      printf '%s\n  ' "$chunk" >&3
-      value="${value:${#chunk}}"
-      value="${value# }"
-      width=$((UI_WIDTH - 3))
-    done
+ui_uptime() {
+  local elapsed days hours minutes
+  if [[ ! -r /proc/uptime ]] || ! read -r elapsed _ < /proc/uptime; then return 0; fi
+  elapsed="${elapsed%%.*}"
+  [[ "$elapsed" =~ ^[0-9]+$ ]] || return 0
+  elapsed=$((10#$elapsed))
+  days=$((elapsed / 86400)) hours=$((elapsed / 3600 % 24)) minutes=$((elapsed / 60 % 60))
+  if (( days > 0 )); then printf '%dd ' "$days"; fi
+  if (( elapsed >= 3600 )); then printf '%dh ' "$hours"; fi
+  if (( elapsed >= 60 )); then printf '%dm' "$minutes"; else printf '%ds' "$elapsed"; fi
+}
+
+ui_system_row() {
+  local label="$1" color="$2" value="$3" width="$4" side="$5" chunk
+  value="$(ui_clean "${value:-unavailable}")"
+  if [[ "$value" == unavailable ]]; then color="$UI_DIM"; fi
+  if (( width == 0 )); then
+    printf '  %-8s  %s%s%s\n' "$label" "$color" "$value" "$UI_RESET" >&3
+    return
   fi
-  printf '%s\n' "$value" >&3
+  while :; do
+    chunk="${value:0:width}"
+    if (( ${#value} > width )) && [[ "${value:width:1}" != ' ' && "$chunk" == *' '* ]]; then
+      chunk="${chunk% *}"
+    fi
+    printf '  %s%s%s %-8s  %s%s%s%*s %s%s%s\n' "$UI_DIM" "$side" "$UI_RESET" "$label" \
+      "$color" "$chunk" "$UI_RESET" "$((width - ${#chunk}))" '' "$UI_DIM" "$side" "$UI_RESET" >&3
+    value="${value:${#chunk}}"
+    value="${value# }"
+    [[ -n "$value" ]] || break
+    label=''
+  done
+}
+
+ui_system_information() {
+  local width=0 side='|' rule='-' top_left='+' top_right='+' bottom_left='+' bottom_right='+'
+  local title='System Information' heading line
+  if (( UI_WIDTH >= 32 )); then
+    # Reserve room for the indent, borders, label and a right margin.
+    width=$((UI_WIDTH - 17))
+    if (( width > 58 )); then width=58; fi
+    if [[ "$UI_UTF8" == true ]]; then
+      side='│' rule='─' top_left='╭' top_right='╮' bottom_left='╰' bottom_right='╯'
+    fi
+    heading="$rule $title "
+    printf -v line '%*s' "$((width + 12))" ''
+    line="${line// /$rule}"
+    printf '  %s%s%s %s%s%s %s%s%s\n' "$UI_DIM" "$top_left" "$rule" "$UI_RESET" "$title" \
+      "$UI_DIM" "${line:${#heading}}" "$top_right" "$UI_RESET" >&3
+  else
+    printf '  %s%s%s\n' "$UI_BOLD" "$title" "$UI_RESET" >&3
+  fi
+  ui_system_row OS "$UI_LIGHT_TEAL" "$1" "$width" "$side"
+  ui_system_row Kernel "$UI_LIGHT_TEAL" "$2" "$width" "$side"
+  ui_system_row Uptime "$UI_LIGHT_YELLOW" "$3" "$width" "$side"
+  ui_system_row CPU "$UI_LIGHT_TEAL" "$4" "$width" "$side"
+  ui_system_row RAM "$UI_LIGHT_YELLOW" "$5" "$width" "$side"
+  ui_system_row 'Local IP' "$UI_LIGHT_TEAL" "$6" "$width" "$side"
+  if (( width > 0 )); then
+    printf '  %s%s%s%s%s\n' "$UI_DIM" "$bottom_left" "$line" "$bottom_right" "$UI_RESET" >&3
+  fi
 }
 
 ui_header() {
-  local system cpu='' cores ram='' ip_address=''
+  local system kernel uptime cpu='' cores ram='' ip_address=''
   system="$(ui_os_name)"
+  kernel="$(uname -r 2>/dev/null || true)"
+  uptime="$(ui_uptime)"
   if [[ -r /proc/cpuinfo ]]; then
     cpu="$(LC_ALL=C awk -F ': *' '$1 ~ /^model name[[:space:]]*$/ { print $2; exit }' /proc/cpuinfo 2>/dev/null || true)"
   fi
@@ -99,19 +147,9 @@ ui_header() {
       $3 == "inet6" && !ipv6 { split($4, address, "/"); ipv6 = address[1] }
       END { if (ipv4 || ipv6) print (ipv4 ? ipv4 : ipv6) }' || true)"
   fi
-  ram="${ram:-unavailable}"
-  ip_address="$(ui_clean "${ip_address:-unavailable}")"
-  printf '%spvtcfg%s init on %s%s%s\n' "$UI_BOLD$UI_BRAND" "$UI_RESET" \
-    "$UI_LIGHT_TEAL" "$(ui_clean "$system")" "$UI_RESET" >&3
-  ui_header_fact Started "$UI_DIM" "$(ui_clean "${UI_STARTED_AT:-unavailable}")"
-  ui_header_fact CPU "$UI_LIGHT_TEAL" "$(ui_clean "${cpu:-unavailable}")"
-  if [[ "$UI_ANIMATE" != true ]] || (( ${#ram} + ${#ip_address} + 22 < UI_WIDTH )); then
-    printf '  %sRAM%s  %s  |  %sLocal IP%s  %s\n' "$UI_LIGHT_YELLOW" "$UI_RESET" "$ram" \
-      "$UI_LIGHT_TEAL" "$UI_RESET" "$ip_address" >&3
-  else
-    ui_header_fact RAM "$UI_LIGHT_YELLOW" "$ram"
-    ui_header_fact 'Local IP' "$UI_LIGHT_TEAL" "$ip_address"
-  fi
+  printf '%spvtcfg%s init\n%sStarted  %s%s\n\n' "$UI_BOLD$UI_BRAND" "$UI_RESET" \
+    "$UI_DIM" "$(ui_clean "${UI_STARTED_AT:-unavailable}")" "$UI_RESET" >&3
+  ui_system_information "$system" "$kernel" "$uptime" "$cpu" "$ram" "$ip_address"
   printf '\n' >&3
 }
 

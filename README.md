@@ -27,6 +27,14 @@ The default run checks ten tool capabilities, four shell components, the
 configuration checkout, dotfiles and the account's login shell. It installs
 missing tools, backs up replaced files, verifies deployed links and sets Zsh
 as the login shell. Run `exec zsh` in your current terminal to load the result.
+The dashboard opens with the detected distro, local start time, CPU, available
+and total RAM, and a local IP address when available. It reads the IP from the
+machine's network interfaces.
+
+For Powerlevel10k icons, choose **Hack Nerd Font Mono** in your terminal profile.
+On a local Linux terminal, the installer suggests this font if Fontconfig is
+available and reports no installed Hack Nerd Font. The font and the terminal
+profile are managed separately from the shell configuration.
 
 | Option | Behavior |
 | --- | --- |
@@ -50,8 +58,9 @@ Nano and Python with venv support are required. The installer checks APT
 candidates for fzf, ripgrep, bat and eza. If an enhancement is unavailable,
 the summary identifies it and shell setup continues. For example, Debian's
 `batcat` satisfies the bat check, and the ordinary `ls` aliases work on
-Bookworm without eza. Existing installations are retained. Other package
-managers retain their distribution mappings.
+Bookworm without eza. Existing installations are retained. The installer also
+has package-manager paths for Arch (`pacman`), Fedora (`dnf`), openSUSE (`zypper`),
+and Alpine (`apk`).
 
 ## Installed layout and backups
 

@@ -8,14 +8,16 @@ UI_TOTAL=${#UI_LABELS[@]} UI_DONE=0 UI_SKIPPED=0 UI_WARNINGS=0 UI_FAILED=0
 UI_INDEX=-1 UI_STARTED=0 UI_STEP_STARTED=0 UI_FRAME_HEIGHT=0
 UI_ANIMATE=false UI_VERBOSE=false UI_UTF8=false UI_MIRROR=false
 UI_SPINNER_PID='' UI_CURSOR_HIDDEN=false UI_PREVIEW=false
-UI_LOG='' UI_STAGE='Preflight' UI_WIDTH=80
+UI_LOG='' UI_STAGE='Preflight' UI_WIDTH=80 UI_STARTED_AT=''
 UI_BRAND='' UI_RESET='' UI_BOLD='' UI_CYAN='' UI_GREEN='' UI_YELLOW='' UI_RED='' UI_DIM=''
+UI_LIGHT_TEAL='' UI_LIGHT_YELLOW=''
 
 ui_setup() {
   local plain="$1" no_color="$2" preview="$3" columns="${COLUMNS:-}" rows="${LINES:-}"
   local locale_name="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
   UI_PREVIEW="$preview"
   UI_STARTED=$SECONDS
+  UI_STARTED_AT="$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || true)"
   case "$locale_name" in
     *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UI_UTF8=true ;;
   esac
@@ -27,6 +29,7 @@ ui_setup() {
   UI_BRAND=$'\033[95m'
   UI_RESET=$'\033[0m' UI_BOLD=$'\033[1m' UI_CYAN=$'\033[36m' UI_GREEN=$'\033[32m'
   UI_YELLOW=$'\033[33m' UI_RED=$'\033[31m' UI_DIM=$'\033[2m'
+  UI_LIGHT_TEAL=$'\033[96m' UI_LIGHT_YELLOW=$'\033[93m'
   if [[ "$UI_VERBOSE" == true ]]; then return 0; fi
   if command -v tput >/dev/null 2>&1; then
     columns="${columns:-$(tput cols 2>/dev/null || true)}"
@@ -41,23 +44,75 @@ ui_setup() {
   fi
 }
 
-ui_header() {
-  local key value title=pvtcfg metadata system="${OSTYPE:-unknown}" separator='|'
-  if [[ -r /etc/os-release ]]; then
-    while IFS='=' read -r key value; do
-      if [[ "$key" == PRETTY_NAME ]]; then
-        value="${value#\"}" value="${value%\"}"
-        system="$value"
-        break
-      fi
-    done < /etc/os-release
+ui_os_name() {
+  local release=/etc/os-release key value name= pretty=
+  [[ -r "$release" ]] || release=/usr/lib/os-release
+  if [[ -r "$release" ]]; then
+    while IFS='=' read -r key value || [[ -n "$key" ]]; do
+      case "$value" in \"*\"|\'*\') value="${value:1:${#value}-2}" ;; esac
+      case "$key" in NAME) name="$value" ;; PRETTY_NAME) pretty="$value" ;; esac
+    done < "$release"
   fi
-  if [[ "$UI_UTF8" == true ]]; then separator='·'; fi
-  metadata=" $separator Personal Shell Configuration $separator $(ui_clean "$system")"
+  printf '%s' "${pretty:-${name:-$(uname -s 2>/dev/null || printf '%s' "${OSTYPE:-unknown}")}}"
+}
+
+ui_header_fact() {
+  local label="$1" color="$2" value="$3" chunk
+  local width=$((UI_WIDTH - ${#label} - 5))
+  printf '  %s%s%s  ' "$color" "$label" "$UI_RESET" >&3
   if [[ "$UI_ANIMATE" == true ]]; then
-    metadata="${metadata:0:$((UI_WIDTH - ${#title} - 1))}"
+    while (( ${#value} > width )); do
+      chunk="${value:0:width}"
+      if [[ "${value:width:1}" != ' ' && "$chunk" == *' '* ]]; then chunk="${chunk% *}"; fi
+      printf '%s\n  ' "$chunk" >&3
+      value="${value:${#chunk}}"
+      value="${value# }"
+      width=$((UI_WIDTH - 3))
+    done
   fi
-  printf '%s%s%s%s\n' "$UI_BOLD$UI_BRAND" "$title" "$UI_RESET" "$metadata" >&3
+  printf '%s\n' "$value" >&3
+}
+
+ui_header() {
+  local system cpu='' cores ram='' ip_address=''
+  system="$(ui_os_name)"
+  if [[ -r /proc/cpuinfo ]]; then
+    cpu="$(LC_ALL=C awk -F ': *' '$1 ~ /^model name[[:space:]]*$/ { print $2; exit }' /proc/cpuinfo 2>/dev/null || true)"
+  fi
+  if [[ -z "$cpu" ]]; then cpu="$(uname -m 2>/dev/null || true)"; fi
+  cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || true)"
+  if [[ -n "$cpu" && "$cores" =~ ^[1-9][0-9]*$ ]]; then
+    if [[ "$cores" == 1 ]]; then cpu+=' (1 logical CPU)'; else cpu+=" ($cores logical CPUs)"; fi
+  fi
+  if [[ -r /proc/meminfo ]]; then
+    ram="$(LC_ALL=C awk '
+      $1 == "MemTotal:" { total = $2 }
+      $1 == "MemAvailable:" { available = $2 }
+      END {
+        if (available != "" && total > 0) printf "%.1f / %.1f GiB available", available / 1048576, total / 1048576
+        else if (total > 0) printf "%.1f GiB total", total / 1048576
+      }' /proc/meminfo 2>/dev/null || true)"
+  fi
+  if command -v ip >/dev/null 2>&1; then
+    ip_address="$(ip -o address show scope global 2>/dev/null | LC_ALL=C awk '
+      $3 == "inet" && !ipv4 { split($4, address, "/"); ipv4 = address[1] }
+      $3 == "inet6" && !ipv6 { split($4, address, "/"); ipv6 = address[1] }
+      END { if (ipv4 || ipv6) print (ipv4 ? ipv4 : ipv6) }' || true)"
+  fi
+  ram="${ram:-unavailable}"
+  ip_address="$(ui_clean "${ip_address:-unavailable}")"
+  printf '%spvtcfg%s init on %s%s%s\n' "$UI_BOLD$UI_BRAND" "$UI_RESET" \
+    "$UI_LIGHT_TEAL" "$(ui_clean "$system")" "$UI_RESET" >&3
+  ui_header_fact Started "$UI_DIM" "$(ui_clean "${UI_STARTED_AT:-unavailable}")"
+  ui_header_fact CPU "$UI_LIGHT_TEAL" "$(ui_clean "${cpu:-unavailable}")"
+  if [[ "$UI_ANIMATE" != true ]] || (( ${#ram} + ${#ip_address} + 22 < UI_WIDTH )); then
+    printf '  %sRAM%s  %s  |  %sLocal IP%s  %s\n' "$UI_LIGHT_YELLOW" "$UI_RESET" "$ram" \
+      "$UI_LIGHT_TEAL" "$UI_RESET" "$ip_address" >&3
+  else
+    ui_header_fact RAM "$UI_LIGHT_YELLOW" "$ram"
+    ui_header_fact 'Local IP' "$UI_LIGHT_TEAL" "$ip_address"
+  fi
+  printf '\n' >&3
 }
 
 ui_target() {

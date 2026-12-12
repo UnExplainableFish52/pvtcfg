@@ -105,12 +105,39 @@ exec "$REAL_LN" "$@"
 
     def test_redirected_preview_is_plain_and_does_not_install(self):
         output = self.command('install.sh', '--preview')
-        self.assertTrue(output.startswith('pvtcfg '))
+        self.assertTrue(output.startswith('pvtcfg init on '))
+        self.assertRegex(output, r'Started  \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}')
+        self.assertIn('  CPU  ', output)
+        self.assertIn('  RAM  ', output)
+        self.assertIn('Local IP  ', output)
         self.assertIn('Preview only (no changes).', output)
         self.assertIn('Back up and link dotfiles', output)
         self.assertIn('done 6 | skipped 1 | warnings 1 | failed 0', output)
         self.assertNotIn('\x1b', output)
         self.assertFalse(self.home.exists())
+
+    def test_intro_prefers_ipv4_and_falls_back_to_ipv6_or_unavailable(self):
+        script = r'''
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1
+ip() {
+  [[ "$*" == '-o address show scope global' && "$MODE" != offline ]] || return 1
+  printf '%s\n' '2: eth0 inet6 2001:db8::1/64 scope global'
+  if [[ "$MODE" == dual ]]; then printf '%s\n' '2: eth0 inet 192.0.2.7/24 scope global'; fi
+}
+MODE=$1
+ui_setup true false false
+if [[ "$MODE" == narrow ]]; then UI_ANIMATE=true UI_WIDTH=36; fi
+ui_header
+'''
+        for mode, address in (('dual', '192.0.2.7'), ('ipv6', '2001:db8::1'), ('offline', 'unavailable')):
+            with self.subTest(mode=mode):
+                output = self.command('-c', script, 'ui-test', mode)
+                self.assertIn(f'Local IP  {address}\n', output)
+        narrow = self.command('-c', script, 'ui-test', 'narrow')
+        self.assertIn('\n  Local IP  2001:db8::1\n', narrow)
+        self.assertTrue(all(len(line) < 36 for line in narrow.splitlines() if line.startswith('  ')))
 
     def test_plain_color_and_locale_fallbacks(self):
         for args, extra in [
@@ -233,6 +260,7 @@ as_admin chsh >> "$UI_LOG" 2>&1
         output = self.command(script.relative_to(ROOT).as_posix())
         if not output:
             self.skipTest('requires a non-root caller')
+        self.assertTrue(output.startswith('Authentication\nauthentication prompt\n'))
         self.assertEqual(output.count('authentication prompt'), 1)
         self.assertNotIn('package diagnostics', output)
         log = Path(str(script) + '.log').read_text()
@@ -255,6 +283,31 @@ as_admin chsh >> "$UI_LOG" 2>&1
         self.assertEqual(result.returncode, 1)
         self.command(self.bash_path(sync))
         self.command(self.bash_path(sync), '--check')
+
+    def test_font_hint_checks_patched_hack_and_ignores_remote_or_failed_probes(self):
+        check = self.source.split('show_font_hint() {', 1)[1].split('\n}\n', 1)[0]
+        script = 'set -euo pipefail\nshow_font_hint() {' + check + '\n}\n' + r'''
+exec 3>&1
+unset SSH_CONNECTION SSH_CLIENT WSL_DISTRO_NAME WSL_INTEROP
+CONFIG_READY=true CONFIG_HOME=/fixture INSTALL_HOME=/fixture
+UI_LIGHT_YELLOW='' UI_RESET=''
+uname() { printf '%s\n' "$KERNEL"; }
+as_user() { "$@"; }
+fc-list() { [[ "$MODE" != failed ]] && printf '%s\n' "$FAMILIES"; }
+MODE=$1 FAMILIES=$2 KERNEL=$3
+if [[ "$MODE" == ssh ]]; then SSH_CONNECTION=fixture; fi
+show_font_hint
+'''
+        for mode, families, kernel, expected in (
+            ('local', 'Hack', '6.12.1', True),
+            ('local', 'Hack Nerd Font Mono,Hack NFM', '6.12.1', False),
+            ('local', 'Hack', '6.12.1-microsoft-standard-WSL2', False),
+            ('ssh', 'Hack', '6.12.1', False),
+            ('failed', '', '6.12.1', False),
+        ):
+            with self.subTest(mode=mode, families=families, kernel=kernel):
+                output = self.command('-c', script, 'ui-test', mode, families, kernel)
+                self.assertEqual('install and select Hack Nerd Font Mono' in output, expected)
 
     def test_verbose_preserves_errexit_and_current_shell(self):
         log = self.bash_path(self.fixture / 'verbose.log')
@@ -406,6 +459,8 @@ ui_preview
         widths = [len(line) for line in clean.splitlines() if '8/8 100%' in line]
         self.assertTrue(any(120 <= width < 132 for width in widths), widths)
         self.assertIn(b'\x1b[1m\x1b[95mpvtcfg\x1b[0m', raw)
+        self.assertIn(b' init on \x1b[96m', raw)
+        self.assertIn(b'\x1b[93mRAM\x1b[0m', raw)
         self.assertIn(b'\x1b[1mConfiguration checkout', raw)
         self.assertIn(b'\x1b[32mdone', raw)
         self.assertIn(b'\x1b[1m\x1b[33mInstallation complete with warnings\x1b[0m', raw)

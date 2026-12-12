@@ -112,7 +112,8 @@ exec "$REAL_LN" "$@"
             self.assertRegex(output, rf'(?m)^  {label} +\S')
         self.assertIn('Preview only (no changes).', output)
         self.assertIn('Back up and link dotfiles', output)
-        self.assertIn('done 6 | skipped 1 | warnings 1 | failed 0', output)
+        self.assertRegex(output, r'unchanged Packages \(\d+s\) All 10 already available')
+        self.assertIn('done 5 | unchanged 1 | skipped 1 | warnings 1 | failed 0', output)
         self.assertNotIn('\x1b', output)
         self.assertFalse(self.home.exists())
 
@@ -164,6 +165,32 @@ ui_system_information 'Ubuntu 26.04.1 LTS' '6.17.0-25-generic' '2d 3h 12m' \
                 self.assertLess(len(clean[0]), width)
                 if width == 36:
                     self.assertGreater(len(clean), 8)
+
+    def test_successful_remarks_are_green_and_unchanged_stages_count_separately(self):
+        script = r'''
+set -euo pipefail
+source lib/ui.sh
+exec 3>&1
+UI_WIDTH=$1 UI_ANIMATE=$2 UI_TOTAL=3
+UI_GREEN=$'\e[32m' UI_GRAY=$'\e[37m' UI_RESET=$'\e[0m'
+ui_begin 0 static
+ui_end unchanged 'All 10 already available'
+ui_begin 1 static
+ui_end done 'Component verified'
+ui_skip 2 Declined
+ui_summary 0
+'''
+        for width, animate in ((80, True), (42, True), (0, False)):
+            with self.subTest(width=width, animate=animate):
+                raw = self.command('-c', script, 'ui-test', str(width), str(animate).lower())
+                self.assertIn('\x1b[37mPackages', raw)
+                self.assertRegex(raw, r'\x1b\[32m *All 10 already available')
+                self.assertRegex(raw, r'\x1b\[32m *Component verified')
+                self.assertNotRegex(raw, r'\x1b\[32m *Declined')
+                clean = re.sub(r'\x1b\[[0-9]*m', '', raw)
+                self.assertIn('done 1 | unchanged 1 | skipped 1 | warnings 0 | failed 0', clean)
+                if animate:
+                    self.assertIn('3/3 100% stages', clean)
 
     def test_plain_color_and_locale_fallbacks(self):
         for args, extra in [
@@ -490,6 +517,8 @@ ui_preview
         self.assertIn(b'CPU       \x1b[96m', raw)
         self.assertIn(b'\x1b[1mConfiguration checkout', raw)
         self.assertIn(b'\x1b[32mdone', raw)
+        self.assertIn(b'\x1b[32mAll 10 already available', raw)
+        self.assertIn(b'\x1b[32mComponent verified', raw)
         self.assertIn(b'\x1b[1m\x1b[33mInstallation complete with warnings\x1b[0m', raw)
 
     @unittest.skipIf(pty is None, 'requires a POSIX pseudo-terminal')

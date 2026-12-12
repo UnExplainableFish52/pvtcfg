@@ -47,9 +47,10 @@ profile are managed separately from the shell configuration.
 | `--yes` | Accepted for compatibility with existing automatic installations |
 
 The progress percentage counts resolved stages, including unchanged and skipped
-work. Interactive terminals show elapsed seconds per stage. Redirected output,
-`TERM=dumb`, `NO_COLOR`, and `--plain` use status lines. Detailed command output
-is saved under `~/.local/state/zshcfg/install-*.log`. An explicit sudo run copies
+work. The summary counts stages that needed no changes separately from stages
+that were skipped. Interactive terminals show elapsed seconds per stage.
+Redirected output, `TERM=dumb`, `NO_COLOR`, and `--plain` use status lines.
+Detailed command output is saved under `~/.local/state/zshcfg/install-*.log`. An explicit sudo run copies
 the private log to the target user's directory at exit. Failures show the stage,
 exit code, recent diagnostics and log location. A declined deployment also skips
 the login-shell change.

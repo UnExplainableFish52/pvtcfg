@@ -4,13 +4,13 @@ UI_LABELS=('Packages' 'Oh My Zsh' 'Powerlevel10k' 'Autosuggestions' 'Syntax high
 UI_STATES=(pending pending pending pending pending pending pending pending)
 UI_TIMES=(0 0 0 0 0 0 0 0)
 UI_DETAILS=('' '' '' '' '' '' '' '')
-UI_TOTAL=${#UI_LABELS[@]} UI_DONE=0 UI_SKIPPED=0 UI_WARNINGS=0 UI_FAILED=0
+UI_TOTAL=${#UI_LABELS[@]} UI_DONE=0 UI_UNCHANGED=0 UI_SKIPPED=0 UI_WARNINGS=0 UI_FAILED=0
 UI_INDEX=-1 UI_STARTED=0 UI_STEP_STARTED=0 UI_FRAME_HEIGHT=0
 UI_ANIMATE=false UI_VERBOSE=false UI_UTF8=false UI_MIRROR=false
 UI_SPINNER_PID='' UI_CURSOR_HIDDEN=false UI_PREVIEW=false
 UI_LOG='' UI_STAGE='Preflight' UI_WIDTH=0 UI_STARTED_AT=''
 UI_BRAND='' UI_RESET='' UI_BOLD='' UI_CYAN='' UI_GREEN='' UI_YELLOW='' UI_RED='' UI_DIM=''
-UI_LIGHT_TEAL='' UI_LIGHT_YELLOW=''
+UI_LIGHT_TEAL='' UI_LIGHT_YELLOW='' UI_GRAY=''
 
 ui_setup() {
   local plain="$1" no_color="$2" preview="$3" columns="${COLUMNS:-}" rows="${LINES:-}"
@@ -33,7 +33,7 @@ ui_setup() {
   UI_BRAND=$'\033[95m'
   UI_RESET=$'\033[0m' UI_BOLD=$'\033[1m' UI_CYAN=$'\033[36m' UI_GREEN=$'\033[32m'
   UI_YELLOW=$'\033[33m' UI_RED=$'\033[31m' UI_DIM=$'\033[2m'
-  UI_LIGHT_TEAL=$'\033[96m' UI_LIGHT_YELLOW=$'\033[93m'
+  UI_LIGHT_TEAL=$'\033[96m' UI_LIGHT_YELLOW=$'\033[93m' UI_GRAY=$'\033[37m'
   if [[ "$UI_VERBOSE" == true ]] || (( UI_WIDTH == 0 )); then return 0; fi
   if [[ -z "$rows" ]] && command -v tput >/dev/null 2>&1; then
     rows="$(tput lines 2>/dev/null || true)"
@@ -194,24 +194,23 @@ ui_clean() {
 
 ui_mark() {
   local state="$1" frame="${2:--}"
-  UI_COLOR="$UI_RESET"
+  UI_COLOR="$UI_RESET" UI_REMARK_COLOR=''
   if [[ "$UI_UTF8" == true ]]; then
     case "$state" in
       pending) UI_SYMBOL='·' ;; done) UI_SYMBOL='✔' ;; skipped) UI_SYMBOL='↷' ;;
-      warning) UI_SYMBOL='!' ;; failed) UI_SYMBOL='✖' ;; running) UI_SYMBOL="$frame" ;;
+      warning) UI_SYMBOL='!' ;; failed) UI_SYMBOL='✖' ;; running) UI_SYMBOL="$frame" ;; unchanged) UI_SYMBOL='=' ;;
     esac
   else
     case "$state" in
       pending) UI_SYMBOL='.' ;; done) UI_SYMBOL='+' ;; skipped) UI_SYMBOL='>' ;;
-      warning) UI_SYMBOL='!' ;; failed) UI_SYMBOL='x' ;; running) UI_SYMBOL="$frame" ;;
+      warning) UI_SYMBOL='!' ;; failed) UI_SYMBOL='x' ;; running) UI_SYMBOL="$frame" ;; unchanged) UI_SYMBOL='=' ;;
     esac
   fi
   case "$state" in
     processing) UI_SYMBOL="$frame"; UI_COLOR="$UI_YELLOW" ;;
-    unchanged) UI_SYMBOL='='; UI_COLOR="$UI_GREEN" ;;
     pending|skipped) UI_COLOR="$UI_DIM" ;;
     running) UI_COLOR="$UI_CYAN" ;;
-    done) UI_COLOR="$UI_GREEN" ;;
+    done|unchanged) UI_COLOR="$UI_GREEN"; UI_REMARK_COLOR="$UI_GREEN" ;;
     warning) UI_COLOR="$UI_BOLD$UI_YELLOW" ;;
     failed) UI_COLOR="$UI_BOLD$UI_RED" ;;
   esac
@@ -219,7 +218,7 @@ ui_mark() {
 
 ui_line() {
   local index="$1" state="${UI_STATES[$1]}" frame="$2" elapsed="$3"
-  local time='' label="${UI_LABELS[$1]}" width label_color='' body
+  local time='' label="${UI_LABELS[$1]}" width label_color="$UI_GRAY" body
   ui_mark "$state" "$frame"
   if [[ "$state" != pending ]]; then time="${elapsed}s"; fi
   case "$state" in
@@ -232,16 +231,16 @@ ui_line() {
   width=$((UI_WIDTH - 6 - ${#time}))
   if (( UI_WIDTH >= 64 )); then
     local detail_width=$((width - 38))
-    printf -v body '%s%-11s%s %s%-25s%s %-*.*s' \
+    printf -v body '%s%-11s%s %s%-25s%s %s%-*.*s%s' \
       "$UI_COLOR" "$state_label" "$UI_RESET" "$label_color" "$label" "$UI_RESET" \
-      "$detail_width" "$detail_width" "$detail"
+      "$UI_REMARK_COLOR" "$detail_width" "$detail_width" "$detail" "$UI_RESET"
   else
     local label_width=${#label}
     if (( label_width > width )); then label_width=$width; fi
     local detail_width=$((width - label_width))
     if [[ -n "$detail" ]]; then detail="  $detail"; fi
-    printf -v body '%s%.*s%s%-*.*s' "$label_color" "$label_width" "$label" "$UI_RESET" \
-      "$detail_width" "$detail_width" "$detail"
+    printf -v body '%s%.*s%s%s%-*.*s%s' "$label_color" "$label_width" "$label" "$UI_RESET" \
+      "$UI_REMARK_COLOR" "$detail_width" "$detail_width" "$detail" "$UI_RESET"
   fi
   printf -v UI_ROW '\r  %s%s%s %s %s%s%s\033[K\n' "$UI_COLOR" "$UI_SYMBOL" "$UI_RESET" \
     "$body" "$UI_DIM" "$time" "$UI_RESET"
@@ -256,7 +255,7 @@ ui_clear() {
 
 ui_draw() {
   local frame="$1" i elapsed screen='' move='' UI_ROW=''
-  local resolved=$((UI_DONE + UI_SKIPPED + UI_WARNINGS))
+  local resolved=$((UI_DONE + UI_UNCHANGED + UI_SKIPPED + UI_WARNINGS))
   local width=$((UI_WIDTH - 23)) completed filled='' track='' progress_color="$UI_CYAN"
   completed=$((width * resolved / UI_TOTAL))
   if (( UI_FRAME_HEIGHT > 0 )); then printf -v move '\033[%dA' "$UI_FRAME_HEIGHT"; fi
@@ -352,7 +351,8 @@ ui_end() {
   UI_STATES[$UI_INDEX]="$state" UI_TIMES[$UI_INDEX]="$elapsed"
   case "$state" in
     done) UI_DONE=$((UI_DONE + 1)) ;;
-    skipped|unchanged) UI_SKIPPED=$((UI_SKIPPED + 1)) ;;
+    unchanged) UI_UNCHANGED=$((UI_UNCHANGED + 1)) ;;
+    skipped) UI_SKIPPED=$((UI_SKIPPED + 1)) ;;
     warning) UI_WARNINGS=$((UI_WARNINGS + 1)) ;;
     failed) UI_FAILED=$((UI_FAILED + 1)) ;;
   esac
@@ -360,8 +360,8 @@ ui_end() {
     ui_draw '-'
   else
     ui_mark "$state"
-    printf '  %s%-8s%s %s (%ss) %s\n' "$UI_COLOR" "$state" "$UI_RESET" \
-      "$UI_STAGE" "$elapsed" "${UI_DETAILS[$UI_INDEX]}" >&3
+    printf '  %s%-8s%s %s%s%s (%ss) %s%s%s\n' "$UI_COLOR" "$state" "$UI_RESET" \
+      "$UI_GRAY" "$UI_STAGE" "$UI_RESET" "$elapsed" "$UI_REMARK_COLOR" "${UI_DETAILS[$UI_INDEX]}" "$UI_RESET" >&3
   fi
   if [[ -n "$UI_LOG" && "$state" != failed ]]; then
     printf '\n%s: %s (%ss)\n' "$UI_STAGE" "$state" "$elapsed" >> "$UI_LOG" || true
@@ -425,8 +425,8 @@ ui_summary() {
     result='Installation complete with warnings' result_color="$UI_YELLOW"
   fi
   printf '\n%s%s%s\n' "$UI_BOLD$result_color" "$result" "$UI_RESET" >&3
-  printf '%sdone %d%s | %sskipped %d%s | %swarnings %d%s | %sfailed %d%s | %stotal %ss%s\n' \
-    "$UI_GREEN" "$UI_DONE" "$UI_RESET" "$UI_DIM" "$UI_SKIPPED" "$UI_RESET" \
+  printf '%sdone %d%s | %sunchanged %d%s | %sskipped %d%s | %swarnings %d%s | %sfailed %d%s | %stotal %ss%s\n' \
+    "$UI_GREEN" "$UI_DONE" "$UI_RESET" "$UI_GREEN" "$UI_UNCHANGED" "$UI_RESET" "$UI_DIM" "$UI_SKIPPED" "$UI_RESET" \
     "$warning_color" "$UI_WARNINGS" "$UI_RESET" "$failure_color" "$UI_FAILED" "$UI_RESET" \
     "$UI_CYAN" "$((SECONDS - UI_STARTED))" "$UI_RESET" >&3
   for path in "$@"; do
@@ -458,6 +458,8 @@ ui_preview() {
     ui_begin "$i" "$mode"
     if [[ "$UI_ANIMATE" == true && "$mode" == animate ]]; then sleep 0.65; fi
     case "$i" in
+      0) ui_end unchanged 'All 10 already available' ;;
+      2|3|4) ui_end done 'Component verified' ;;
       7) ui_end warning ;;
       *) ui_end done ;;
     esac
